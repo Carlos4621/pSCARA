@@ -1,7 +1,21 @@
 #![no_std]
 #![no_main]
 
-#[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
+#[cfg(all(
+    feature = "motor-bringup",
+    any(feature = "motion-controller-bench", feature = "wokwi-test")
+))]
+compile_error!(
+    "motor-bringup no se puede combinar con los bancos del controlador, watchdog o Wokwi"
+);
+#[cfg(all(feature = "motor-bringup", feature = "adafruit-feather-rp2350"))]
+compile_error!("motor-bringup requiere el mapa de pines de la Pico 2");
+
+#[cfg(not(any(
+    feature = "motion-controller-bench",
+    feature = "motor-bringup",
+    feature = "wokwi-test"
+)))]
 mod benchmark;
 #[cfg(feature = "wokwi-pio-test")]
 mod cpu_executor;
@@ -15,19 +29,28 @@ mod dma_command_buffer;
 mod dma_executor;
 #[cfg(not(feature = "wokwi-pio-test"))]
 mod dma_pair;
-#[cfg(all(feature = "motion-controller-bench", not(feature = "wokwi-test")))]
+#[cfg(all(
+    any(feature = "motion-controller-bench", feature = "motor-bringup"),
+    not(feature = "wokwi-test")
+))]
 mod driver_enable;
 #[cfg(all(
     feature = "motion-controller-bench",
     not(any(
         feature = "driver-enable-bench",
+        feature = "motor-bringup",
         feature = "watchdog-bench",
         feature = "wokwi-test"
     ))
 ))]
 mod motion_controller_bench;
 #[cfg(all(
-    feature = "motion-controller-bench",
+    feature = "motor-bringup",
+    not(any(feature = "motion-controller-bench", feature = "wokwi-test"))
+))]
+mod motor_bringup;
+#[cfg(all(
+    any(feature = "motion-controller-bench", feature = "motor-bringup"),
     not(any(feature = "watchdog-bench", feature = "wokwi-test"))
 ))]
 mod rp2350_motion_controller;
@@ -35,15 +58,28 @@ mod rp2350_motion_controller;
 mod streaming_dma_executor;
 #[cfg(all(
     feature = "transition-estimation-bench",
-    not(any(feature = "motion-controller-bench", feature = "wokwi-test"))
+    not(any(
+        feature = "motion-controller-bench",
+        feature = "motor-bringup",
+        feature = "wokwi-test"
+    ))
 ))]
 mod transition_estimation_benchmark;
 #[cfg(all(feature = "watchdog-bench", not(feature = "wokwi-test")))]
 mod watchdog_bench;
+#[cfg(all(
+    any(feature = "watchdog-bench", feature = "motor-bringup"),
+    not(feature = "wokwi-test")
+))]
+mod watchdog_config;
 #[cfg(feature = "wokwi-test")]
 mod wokwi_test;
 
-#[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
+#[cfg(not(any(
+    feature = "motion-controller-bench",
+    feature = "motor-bringup",
+    feature = "wokwi-test"
+)))]
 use benchmark::{
     SYNTHETIC_INITIAL_LEVELS, command_checksum, measure_execution, synthetic_step_commands,
 };
@@ -56,25 +92,46 @@ use controller as _;
 use defmt_rtt as _;
 #[cfg(not(feature = "wokwi-pio-test"))]
 use dma_command_buffer::DmaCommandBuffer;
-#[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
+#[cfg(not(any(
+    feature = "motion-controller-bench",
+    feature = "motor-bringup",
+    feature = "wokwi-test"
+)))]
 use embedded_hal::delay::DelayNs;
 #[cfg(all(
     feature = "motion-controller-bench",
     not(any(
         feature = "driver-enable-bench",
+        feature = "motor-bringup",
         feature = "watchdog-bench",
         feature = "wokwi-test"
     ))
 ))]
 use embedded_hal::digital::InputPin;
-#[cfg(not(any(feature = "watchdog-bench", feature = "wokwi-test")))]
+#[cfg(not(any(
+    feature = "motor-bringup",
+    feature = "watchdog-bench",
+    feature = "wokwi-test"
+)))]
 use embedded_hal::digital::OutputPin;
-#[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
+#[cfg(not(any(
+    feature = "motion-controller-bench",
+    feature = "motor-bringup",
+    feature = "wokwi-test"
+)))]
 use executor::{PioCommandWord, PioExecutionConfig, prepare_pio_trajectory};
-#[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
+#[cfg(not(any(
+    feature = "motion-controller-bench",
+    feature = "motor-bringup",
+    feature = "wokwi-test"
+)))]
 use kinematics::JointAngles;
 use panic_probe as _;
-#[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
+#[cfg(not(any(
+    feature = "motion-controller-bench",
+    feature = "motor-bringup",
+    feature = "wokwi-test"
+)))]
 use planner::{
     CoordinatedJointPathProfiles, JointAccelerationLimits, JointToStepsConverter,
     JointVelocityLimits, PinOperationBatch, StepDirTiming, StepDirection, StepTimeBase,
@@ -98,19 +155,29 @@ const BLOCK_CAPACITY: usize = 128;
     any(
         not(feature = "adafruit-feather-rp2350"),
         feature = "driver-enable-bench",
+        feature = "motor-bringup",
         feature = "watchdog-bench"
     )
 ))]
 const ENABLE_ACTIVE_LOW: bool = true;
-#[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
+#[cfg(not(any(
+    feature = "motion-controller-bench",
+    feature = "motor-bringup",
+    feature = "wokwi-test"
+)))]
 const PULSE_COUNT: usize = 10_000;
 #[cfg(not(any(
     feature = "driver-enable-bench",
+    feature = "motor-bringup",
     feature = "watchdog-bench",
     feature = "wokwi-test"
 )))]
 const PREPARED_CAPACITY: usize = 8_192;
-#[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
+#[cfg(not(any(
+    feature = "motion-controller-bench",
+    feature = "motor-bringup",
+    feature = "wokwi-test"
+)))]
 const BENCH_SEPARATION_MS: u32 = 1_000;
 #[cfg(feature = "wokwi-test")]
 const _: () = {
@@ -131,8 +198,17 @@ static PICOTOOL_ENTRIES: [hal::binary_info::EntryAddr; 3] = [
     hal::binary_info::rp_program_description!(
         c"SCARA STEP/DIR performance benchmark (Adafruit Feather RP2350, A0-A3)"
     ),
-    #[cfg(not(any(feature = "adafruit-feather-rp2350", feature = "wokwi-test")))]
+    #[cfg(not(any(
+        feature = "adafruit-feather-rp2350",
+        feature = "motor-bringup",
+        feature = "wokwi-test"
+    )))]
     hal::binary_info::rp_program_description!(c"SCARA STEP/DIR performance benchmark"),
+    #[cfg(all(
+        feature = "motor-bringup",
+        not(any(feature = "adafruit-feather-rp2350", feature = "wokwi-test"))
+    ))]
+    hal::binary_info::rp_program_description!(c"SCARA Pico 2 motor bring-up"),
     #[cfg(feature = "wokwi-test")]
     hal::binary_info::rp_program_description!(c"SCARA Pico 2 STEP/DIR capture scenarios"),
 ];
@@ -170,11 +246,14 @@ fn main() -> ! {
         any(
             not(feature = "adafruit-feather-rp2350"),
             feature = "driver-enable-bench",
+            feature = "motor-bringup",
             feature = "watchdog-bench"
         )
     ))]
     let _enable_pin = {
-        let disabled = if cfg!(feature = "watchdog-bench") || ENABLE_ACTIVE_LOW {
+        let disabled = if cfg!(any(feature = "watchdog-bench", feature = "motor-bringup"))
+            || ENABLE_ACTIVE_LOW
+        {
             GpioPinState::High
         } else {
             GpioPinState::Low
@@ -204,7 +283,11 @@ fn main() -> ! {
     #[cfg(feature = "wokwi-test")]
     let (marker_pin, step_1, dir_1, step_2, dir_2) =
         (pins.gpio6, pins.gpio2, pins.gpio3, pins.gpio4, pins.gpio5);
-    #[cfg(not(any(feature = "watchdog-bench", feature = "wokwi-test")))]
+    #[cfg(not(any(
+        feature = "motor-bringup",
+        feature = "watchdog-bench",
+        feature = "wokwi-test"
+    )))]
     let mut led = _status_led.into_push_pull_output_in_state(GpioPinState::Low);
     let output_gpios = [
         step_1.id().num,
@@ -273,7 +356,22 @@ fn main() -> ! {
         _enable_pin,
         pins.gpio8.into_push_pull_output_in_state(GpioPinState::Low),
     );
-    #[cfg(not(any(feature = "watchdog-bench", feature = "wokwi-test")))]
+    #[cfg(all(
+        feature = "motor-bringup",
+        not(any(feature = "motion-controller-bench", feature = "wokwi-test"))
+    ))]
+    motor_bringup::run(
+        (executor, pio, timer),
+        watchdog,
+        pac.PSM,
+        _enable_pin,
+        u64::from(system_clock_hz),
+    );
+    #[cfg(not(any(
+        feature = "motor-bringup",
+        feature = "watchdog-bench",
+        feature = "wokwi-test"
+    )))]
     {
         #[cfg(feature = "driver-enable-bench")]
         rp2350_motion_controller::driver_enable_bench::run(
@@ -302,13 +400,20 @@ fn main() -> ! {
         run_benchmark(executor, pio, timer);
         led.set_high().unwrap();
     }
-    #[cfg(any(not(feature = "watchdog-bench"), feature = "wokwi-test"))]
+    #[cfg(any(
+        not(any(feature = "watchdog-bench", feature = "motor-bringup")),
+        feature = "wokwi-test"
+    ))]
     loop {
         cortex_m::asm::wfi();
     }
 }
 
-#[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
+#[cfg(not(any(
+    feature = "motion-controller-bench",
+    feature = "motor-bringup",
+    feature = "wokwi-test"
+)))]
 fn run_benchmark(
     mut executor: StreamingDmaExecutor,
     mut pio: hal::pio::PIO<pac::PIO0>,

@@ -9,9 +9,7 @@ use planner::{
     TimedCoordinatedJointPathProfiles,
 };
 use rp235x_hal::{
-    Watchdog,
-    fugit::MicrosDurationU32,
-    pac,
+    Watchdog, pac,
     pio::PIO,
     timer::{CopyableTimer0, Timer},
     watchdog::ScratchRegister::Scratch0,
@@ -21,6 +19,7 @@ use crate::{
     PIO_HZ,
     driver_enable::{DriverEnable, EnablePolarity},
     streaming_dma_executor::{StreamingDmaExecutor, StreamingPoll},
+    watchdog_config::{start_watchdog, watchdog_registers},
 };
 
 const WATCHDOG_US: u32 = 100_000;
@@ -201,21 +200,6 @@ fn run_test_b(
         }
         watchdog.feed();
     }
-}
-
-fn start_watchdog(watchdog: &mut Watchdog, psm: &pac::PSM, period_us: u32) {
-    watchdog.pause_on_debug(false);
-    watchdog.start(MicrosDurationU32::from_ticks(period_us));
-
-    // rp235x-hal 0.3 escribe una máscara de 17 bits. Usar los 25 bits de
-    // PSM_WDSEL del RP2350 como en Pico SDK, excepto los dos osciladores.
-    psm.wdsel()
-        .write(|w| unsafe { w.bits(0x01ff_ffff).xosc().clear_bit().rosc().clear_bit() });
-}
-
-fn watchdog_registers() -> &'static pac::watchdog::RegisterBlock {
-    // SAFETY: se usa solo para lecturas volátiles de REASON y CTRL.
-    unsafe { &*pac::WATCHDOG::ptr() }
 }
 
 fn enable_is_high() -> bool {

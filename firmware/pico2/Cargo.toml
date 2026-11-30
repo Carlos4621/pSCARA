@@ -14,6 +14,7 @@ bench = false
 adafruit-feather-rp2350 = []
 dcp-accelerated = ["rp235x-hal/dcp-fast-f64"]
 driver-enable-bench = ["motion-controller-bench"]
+motor-bringup = ["dep:controller", "defmt-rtt/disable-blocking-mode"]
 motion-controller-bench = ["dep:controller"]
 planner-stages-bench = []
 transition-estimation-bench = ["planner/transition-estimation"]

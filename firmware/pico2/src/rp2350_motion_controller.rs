@@ -201,6 +201,7 @@ impl<'a, P: OutputPin> Rp2350MotionController<'a, P> {
         Ok(())
     }
 
+    #[cfg(feature = "motion-controller-bench")]
     pub fn clear_fault(&mut self) -> Result<(), MotionError> {
         if !matches!(self.state(), ControllerState::Fault { .. }) {
             return Err(ControllerError::InvalidState.into());
@@ -212,12 +213,14 @@ impl<'a, P: OutputPin> Rp2350MotionController<'a, P> {
         Ok(())
     }
 
+    #[cfg(feature = "motion-controller-bench")]
     pub fn discard_prepared(&mut self) -> Result<(), MotionError> {
         self.controller.discard_prepared()?;
         self.prepared = None;
         Ok(())
     }
 
+    #[cfg(feature = "motion-controller-bench")]
     pub fn invalidate_position(&mut self) -> Result<(), MotionError> {
         if !matches!(
             self.state(),
@@ -294,6 +297,7 @@ impl<'a, P: OutputPin> Rp2350MotionController<'a, P> {
         }
     }
 
+    #[cfg(feature = "motion-controller-bench")]
     pub fn running_elapsed_us(&self) -> Option<u64> {
         self.active.as_ref()?.running_elapsed_us(&self.timer)
     }
@@ -357,6 +361,7 @@ impl<'a, P: OutputPin> Rp2350MotionController<'a, P> {
     }
 
     /// Consume un controlador detenido para reutilizar sus recursos en otro caso del banco.
+    #[cfg(feature = "motion-controller-bench")]
     #[allow(
         clippy::result_large_err,
         reason = "devuelve el controlador activo intacto y sin asignar memoria"

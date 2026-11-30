@@ -112,7 +112,10 @@ impl StreamingDmaExecutor {
     /// Inicia la precarga con instrucciones de `build_verified_pio_commands`,
     /// del generador sintético verificado o con una única palabra END.
     #[cfg_attr(
-        all(feature = "motion-controller-bench", not(feature = "wokwi-test")),
+        all(
+            any(feature = "motion-controller-bench", feature = "motor-bringup"),
+            not(feature = "wokwi-test")
+        ),
         allow(dead_code, reason = "el controlador inicia la precarga con un margen")
     )]
     pub fn start<I>(

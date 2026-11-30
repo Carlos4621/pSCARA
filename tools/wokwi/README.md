@@ -13,12 +13,12 @@ analizador de ocho canales a estas señales.
 | D4 | GP6 | Marcador de ventana de prueba |
 | D5–D7 | | Libres |
 
-El firmware tiene cuatro salidas STEP/DIR consecutivas y carece de una salida
-ENABLE. Para el banco, STEP está activo en alto y DIR positivo corresponde a
-alto en ambos ejes. Las direcciones iniciales son negativa y positiva,
-respectivamente. El PIO se configura a 1 MHz y el planificador a 100 kHz. Los
-mínimos de STEP alto, STEP bajo, establecimiento y mantenimiento de DIR son
-10 µs, tomados de la configuración de banco del proyecto.
+Los perfiles de captura `pio` y `dma` tienen cuatro salidas STEP/DIR
+consecutivas y usan GP6 como marcador. STEP está activo en alto y DIR positivo
+corresponde a alto en ambos ejes. Las direcciones iniciales son negativa y
+positiva, respectivamente. El PIO se configura a 1 MHz y el planificador a
+100 kHz. Los mínimos de STEP alto, STEP bajo, establecimiento y mantenimiento
+de DIR son 10 µs, tomados de la configuración de banco del proyecto.
 
 ## Fase 1 · Compatibilidad
 
@@ -189,3 +189,119 @@ las señales en una ejecución continua.
 - Al repetir el perfil DMA con el marcador final, la captura de 250 ms cerró
   la ventana de reposo y dejó abierta la del primer movimiento a los
   12.980 ms, sin flancos STEP. El script devolvió código 1.
+
+El 30 de noviembre de 2026 se repitieron ambos perfiles con la CLI 0.29.1 y
+la API `1.0.0-20261126-gb061761c`. Las capturas y registros de esa sesión
+quedaron en `target/wokwi/verificacion-2026-11-30`.
+
+- **PIO por CPU.** El comparador aceptó las diez ventanas. La desviación
+  máxima fue de 20 ns y la ventana de 50 kHz registró 140 pulsos por eje.
+- **DMA.** La ventana de reposo cerró. La del primer movimiento se abrió a
+  los 5.730 ms y siguió abierta tras 1.5 s simulados, con cero flancos STEP.
+  GDB mostró `PreloadFailed` con cuatro palabras en TX y el ejecutor en el
+  bucle de recuperación, leyendo `DMA.CHAN_ABORT = 0xffffffff`.
+- **ENABLE (`driver-enable-bench`).** GP6 se mantuvo bajo en la captura y
+  falló la primera comprobación de deshabilitación, que exige alto. En el
+  simulador, los registros `SIO.GPIO_OUT` y `SIO.GPIO_OE` leían cero con
+  GP6 configurado para SIO. Un firmware aislado reprodujo el problema con
+  las escrituras de la HAL mediante los alias SIO. La escritura directa a
+  `GPIO_OUT` y `GPIO_OE` sí produjo flancos en el diagnóstico aislado. La
+  copia adaptada del banco de ENABLE mostró la primera activación y cero
+  flancos STEP, y quedó incompleta. El arranque y el movimiento siguen
+  pendientes en la placa.
+
+## Banco del controlador en la Pico 2
+
+El 30 de noviembre de 2026 se programó y verificó por SWD el firmware
+`motion-controller-bench`. La Pico 2 ejecutó ida y vuelta con 56 bloques DMA
+por tramo y recuperó la posición comandada `(0, 0)`. También completó la
+cancelación en precarga, el timeout y la cancelación en marcha a los
+250 002 µs. Tras cancelar se leyeron ambos STEP en bajo 59 962 veces durante
+10 ms. La lectura final por SWD confirmó GP2 y GP4 en bajo y GP6 en alto.
+Los registros RTT y GPIO quedaron en `target/benchmarks/pico2-2026-11-30`.
+
+## Pruebas físicas pendientes
+
+En la Pico 2, conecta GND del osciloscopio a GND de la placa (pin 3 u 8).
+Usa sondas ×10 con tierra corta y empieza con la placa separada de la etapa
+de potencia. Si tienes dos canales, captura ENABLE y STEP para arranque y
+parada, y STEP y DIR para la temporización de cada eje. El analizador lógico
+permite contar pulsos y ver los cinco canales simultáneamente.
+
+| Señal | GPIO | Pin físico |
+|---|---|---|
+| STEP 1 | GP2 | 4 |
+| DIR 1 | GP3 | 5 |
+| STEP 2 | GP4 | 6 |
+| DIR 2 | GP5 | 7 |
+| ENABLE compartido, activo en bajo | GP6 | 9 |
+
+GP6 acciona ENABLE en `driver-enable-bench`. En los perfiles de Wokwi GP6
+marca las ventanas de captura. [Pinout oficial de la Pico 2](https://pip-assets.raspberrypi.com/categories/1005-raspberry-pi-pico-2/documents/RP-008301-DS-1-Pico-2-Pinout.pdf?disposition=inline).
+
+- [ ] **Arranque en frío y reset por RUN.** Con la placa sola y BOOTSEL
+  suelto, comprueba que arranque la aplicación desde flash tanto al encender
+  como al resetear con RUN. Captura 3V3 (pin 36) durante el encendido y RUN
+  (pin 30) al resetear.
+- [ ] **ENABLE al encender y al resetear.** Arma la captura antes de resetear
+  y busca pulsos breves hacia bajo en GP6 durante el arranque. Una vez
+  inicializado y antes de la primera orden de habilitación, ENABLE debe estar
+  alto y ambos STEP en bajo. El banco ordena habilitar y deshabilitar como
+  parte de sus comprobaciones previas al movimiento. Comprueba el nivel en
+  la entrada ENABLE del driver durante el intervalo previo a la configuración
+  del GPIO.
+- [ ] **Un eje a la vez.** Con `driver-enable-bench`, dispara en el flanco
+  descendente de ENABLE. Los dos movimientos de 0,05 rad deben producir
+  102 flancos en STEP 1 y luego 102 en STEP 2, con el otro eje en bajo en
+  cada caso. DIR del eje que se mueve debe ser positivo (alto). ENABLE
+  permanece bajo durante el movimiento y hasta la deshabilitación en reposo.
+- [ ] **Bloqueo de arranque y descarte de trayectoria.** En el mismo banco,
+  comprueba cero flancos STEP cuando se solicita arrancar con ENABLE
+  desactivado y cuando se deshabilita en estado `Ready`. El banco verifica
+  el rechazo del arranque y la invalidación de la posición tras deshabilitar.
+- [ ] **Temporización y sincronía por DMA.** Con el banco sintético, cuenta
+  10 000 flancos ascendentes por eje en cada ráfaga de 1, 5, 10, 20 y 50 kHz.
+  Ambos STEP deben conmutar juntos y cada ráfaga debe terminar con STEP en
+  bajo. A 50 kHz, mide 20 µs de período y 10 µs en alto y en bajo. Revisa
+  que los intervalos se mantengan al cruzar bloques DMA de 128 palabras.
+  En los movimientos con cambio de DIR, mide al menos 10 µs desde el cambio
+  de DIR hasta el siguiente flanco ascendente de STEP y desde el último
+  flanco ascendente de STEP hasta el cambio de DIR.
+- [ ] **Agotamiento inducido de FIFO.** La última ventana de `wokwi-test`
+  deja de recargar DMA a propósito. Espera 128 pulsos por eje, ambos STEP
+  en bajo al detenerse y el resultado `FifoUnderrun` que comprueba el banco.
+  Con GP6 conectado solo al analizador, usa sus flancos como marcador de
+  ventana.
+- [ ] **Ida y vuelta por DMA.** Con `motion-controller-bench`, cuenta
+  2037 pulsos en STEP 1 y 1528 en STEP 2 por sentido. DIR debe indicar
+  desplazamientos de (+2037, −1528) en la ida y (−2037, +1528) en la vuelta.
+  Verifica ambos STEP en bajo al final y saldo de cero pasos en los dos ejes.
+- [ ] **Cancelación, deshabilitación y timeout.** Con
+  `driver-enable-bench`, captura ENABLE y los dos STEP al cancelar en
+  precarga, cancelar o deshabilitar con STEP 1 alto y vencer el plazo
+  de 250 ms. En la precarga debe haber cero pulsos. En movimiento, el pulso
+  en curso puede acortarse. Al finalizar la parada, ENABLE debe estar alto
+  y ambos STEP en bajo. Verifica que permanezcan así durante al menos 10 ms
+  y que la recuperación del fallo requiera habilitar y referenciar de nuevo.
+  El banco también inyecta fallos de escritura en ENABLE. En esas ventanas,
+  comprueba STEP en bajo y el retorno de ENABLE a alto cuando el reintento
+  tiene éxito.
+- [ ] **Señal en la entrada de los drivers.** Conecta la etapa de potencia
+  después de comprobar los niveles en la placa. Repite las mediciones en
+  las entradas STEP, DIR y ENABLE de cada driver. Contrasta niveles, flancos,
+  rebotes y tiempos con los requisitos del driver instalado. Comprueba
+  sentido de giro y retorno físico al origen.
+
+Compilaciones para la Pico 2 desde `firmware/pico2`. Cada ruta conserva su
+propio ELF bajo `thumbv8m.main-none-eabihf/release/pico2-step-dir`.
+
+```bash
+cargo build --release --locked --features driver-enable-bench --target-dir target/pico2-bancada-enable
+cargo build --release --locked --features motion-controller-bench --target-dir target/pico2-bancada-controlador
+cargo build --release --locked --target-dir target/pico2-bancada-dma
+cargo build --release --locked --features wokwi-test --target-dir target/pico2-bancada-fifo
+```
+
+El banco de ENABLE controla la salida física. Los bancos de ida y vuelta y
+de frecuencia sirven para medir STEP/DIR en la placa con la etapa de
+potencia desconectada.

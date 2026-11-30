@@ -1,4 +1,7 @@
+use core::convert::Infallible;
+
 use controller::{ControllerError, ControllerFault, ControllerState};
+use embedded_hal::digital::{ErrorType, OutputPin};
 use executor::{ExecutorError, PioCommandWord, PioExecutionConfig};
 use kinematics::JointAngles;
 use planner::{
@@ -7,11 +10,20 @@ use planner::{
     TimedCoordinatedJointPathProfiles,
 };
 
+use rp235x_hal::{
+    pac::PIO0,
+    pio::PIO,
+    timer::{CopyableTimer0, Timer},
+};
+
 use crate::{
     PIO_HZ, PREPARED_CAPACITY,
     dma_executor::PioExecutionError,
-    rp2350_motion_controller::{MotionError, MotionResources, Rp2350MotionController},
-    streaming_dma_executor::StreamingExecutionReport,
+    driver_enable::{DriverEnable, EnablePolarity},
+    rp2350_motion_controller::{
+        DriverState, MotionError, MotionExecutionReport, MotionResources, Rp2350MotionController,
+    },
+    streaming_dma_executor::StreamingDmaExecutor,
 };
 
 const ORIGIN: MotorSteps = MotorSteps {
@@ -27,7 +39,30 @@ const TIMEOUT_US: u64 = 5_000_000;
 const CANCEL_AFTER_US: u64 = 250_000;
 const STEP_OBSERVATION_US: u64 = 10_000;
 
-pub fn run(resources: MotionResources, system_clock_hz: u64, mut steps_low: impl FnMut() -> bool) {
+// Esta variante conserva el banco de ida y vuelta sin accionar GP6.
+struct BenchEnablePin;
+
+impl ErrorType for BenchEnablePin {
+    type Error = Infallible;
+}
+
+impl OutputPin for BenchEnablePin {
+    fn set_low(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn set_high(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+type BenchController<'a> = Rp2350MotionController<'a, BenchEnablePin>;
+
+pub fn run(
+    (executor, pio, timer): (StreamingDmaExecutor, PIO<PIO0>, Timer<CopyableTimer0>),
+    system_clock_hz: u64,
+    mut steps_low: impl FnMut() -> bool,
+) {
     let config = PioExecutionConfig {
         timebase: StepTimeBase::new(100_000).unwrap(),
         timing: StepDirTiming::new(10_000, 10_000, 10_000, 10_000).unwrap(),
@@ -39,15 +74,14 @@ pub fn run(resources: MotionResources, system_clock_hz: u64, mut steps_low: impl
     };
     let steps_per_radian = (200.0 * 16.0 * 4.0) / core::f64::consts::TAU;
     let converter = JointToStepsConverter::new(steps_per_radian, steps_per_radian).unwrap();
-    let (executor, pio, timer) = resources;
+    let driver = DriverEnable::new(BenchEnablePin, EnablePolarity::ActiveLow).unwrap();
+    let resources = (executor, pio, timer, driver);
     let incompatible_config = PioExecutionConfig {
         pio_frequency_hz: 2 * u64::from(PIO_HZ),
         ..config
     };
     let resources = match Rp2350MotionController::new(
-        executor,
-        pio,
-        timer,
+        resources,
         converter,
         incompatible_config,
         system_clock_hz,
@@ -85,6 +119,7 @@ pub fn run(resources: MotionResources, system_clock_hz: u64, mut steps_low: impl
     assert_eq!(controller.state(), ControllerState::Unreferenced);
     defmt::info!("Estado: Unreferenced");
     defmt::info!("Referenciacion simulada: (0, 0)");
+    controller.enable_drivers().unwrap();
     controller.reference_position(ORIGIN).unwrap();
     check_idle(&controller, ORIGIN);
     run_move(
@@ -127,6 +162,7 @@ pub fn run(resources: MotionResources, system_clock_hz: u64, mut steps_low: impl
         Interruption::Running,
     ] {
         let mut controller = new_controller(resources, converter, config, system_clock_hz);
+        controller.enable_drivers().unwrap();
         controller.reference_position(ORIGIN).unwrap();
         prepare(&mut controller, outbound, storage_a).unwrap();
         check_interruption(&mut controller, scenario, &mut observe_step_low);
@@ -137,18 +173,19 @@ pub fn run(resources: MotionResources, system_clock_hz: u64, mut steps_low: impl
 }
 
 fn new_controller<'a>(
-    (executor, pio, timer): MotionResources,
+    resources: MotionResources<BenchEnablePin>,
     converter: JointToStepsConverter,
     config: PioExecutionConfig,
     system_clock_hz: u64,
-) -> Rp2350MotionController<'a> {
-    match Rp2350MotionController::new(executor, pio, timer, converter, config, system_clock_hz) {
+) -> BenchController<'a> {
+    match Rp2350MotionController::new(resources, converter, config, system_clock_hz) {
         Ok(controller) => controller,
         Err((_, error)) => panic!("no se pudo construir el controlador: {error:?}"),
     }
 }
 
-fn release(controller: Rp2350MotionController<'_>) -> MotionResources {
+fn release(mut controller: BenchController<'_>) -> MotionResources<BenchEnablePin> {
+    controller.disable_drivers().unwrap();
     match controller.into_resources() {
         Ok(resources) => resources,
         Err(mut controller) => {
@@ -159,7 +196,7 @@ fn release(controller: Rp2350MotionController<'_>) -> MotionResources {
 }
 
 fn prepare<'a>(
-    controller: &mut Rp2350MotionController<'a>,
+    controller: &mut BenchController<'a>,
     profiles: TimedCoordinatedJointPathProfiles<'_>,
     storage: &'a mut [PioCommandWord],
 ) -> Result<(), MotionError> {
@@ -172,7 +209,7 @@ fn prepare<'a>(
 }
 
 fn check_preparation<'a>(
-    controller: &mut Rp2350MotionController<'a>,
+    controller: &mut BenchController<'a>,
     outbound: TimedCoordinatedJointPathProfiles<'_>,
     storage_a: &'a mut [PioCommandWord],
     storage_b: &'a mut [PioCommandWord],
@@ -183,6 +220,7 @@ fn check_preparation<'a>(
         first: 1,
         second: 0,
     };
+    controller.enable_drivers().unwrap();
     controller.reference_position(wrong_position).unwrap();
     assert_eq!(
         prepare(controller, outbound, storage_a),
@@ -198,6 +236,7 @@ fn check_preparation<'a>(
     );
     controller.invalidate_position().unwrap();
     controller.clear_fault().unwrap();
+    controller.enable_drivers().unwrap();
     controller.reference_position(ORIGIN).unwrap();
     assert_eq!(controller.start(TIMEOUT_US), Err(INVALID_STATE));
     assert_eq!(
@@ -222,7 +261,7 @@ fn check_preparation<'a>(
     defmt::info!("Casos de referencia, posicion incompatible, capacidad y descarte: OK");
 }
 
-fn check_idle(controller: &Rp2350MotionController<'_>, position: MotorSteps) {
+fn check_idle(controller: &BenchController<'_>, position: MotorSteps) {
     assert_eq!(controller.state(), ControllerState::Idle { position });
     assert_eq!(controller.commanded_position(), Some(position));
     defmt::info!(
@@ -233,7 +272,7 @@ fn check_idle(controller: &Rp2350MotionController<'_>, position: MotorSteps) {
 }
 
 fn run_move<'a>(
-    controller: &mut Rp2350MotionController<'a>,
+    controller: &mut BenchController<'a>,
     name: &str,
     profiles: TimedCoordinatedJointPathProfiles<'_>,
     storage: &'a mut [PioCommandWord],
@@ -259,12 +298,13 @@ fn run_move<'a>(
     assert_eq!(running, ControllerState::Running { start, target });
     assert_eq!(duplicate_start, Err(INVALID_STATE));
     assert_eq!(prepare_running, Err(INVALID_STATE));
-    assert_eq!(report.result, Ok(()));
-    assert!(report.final_queued);
+    assert_eq!(report.disable_error, None);
+    assert_eq!(report.execution.result, Ok(()));
+    assert!(report.execution.final_queued);
     defmt::info!(
         "{}: PIO Ok(()), {} bloques, END encolado",
         name,
-        report.blocks_queued
+        report.execution.blocks_queued
     );
     check_idle(controller, target);
 }
@@ -276,7 +316,7 @@ enum Interruption {
 }
 
 fn check_interruption(
-    controller: &mut Rp2350MotionController<'_>,
+    controller: &mut BenchController<'_>,
     scenario: Interruption,
     observe_step_low: &mut impl FnMut(),
 ) {
@@ -327,26 +367,30 @@ fn check_interruption(
             )
         }
     };
-    assert_eq!(report.result, Err(expected_error));
+    assert_eq!(report.disable_error, None);
+    assert_eq!(report.execution.result, Err(expected_error));
     assert_eq!(controller.state(), ControllerState::Fault { reason });
+    assert_eq!(controller.driver_state(), DriverState::Disabled);
+    assert!(!controller.driver_disable_failed());
     assert_eq!(controller.commanded_position(), None);
     assert_eq!(controller.target_position(), None);
     assert_eq!(controller.start(TIMEOUT_US), Err(INVALID_STATE));
     defmt::info!(
         "Resultado PIO: {:?}; estado: {:?}; posicion comandada: None",
-        defmt::Debug2Format(&report.result),
+        defmt::Debug2Format(&report.execution.result),
         defmt::Debug2Format(&controller.state()),
     );
     controller.clear_fault().unwrap();
     assert_eq!(controller.state(), ControllerState::Unreferenced);
     assert_eq!(controller.start(TIMEOUT_US), Err(INVALID_STATE));
     defmt::info!("Fallo limpiado: Unreferenced. Iniciar devuelve InvalidState");
+    controller.enable_drivers().unwrap();
     controller.reference_position(ORIGIN).unwrap();
     assert_eq!(controller.commanded_position(), Some(ORIGIN));
     defmt::info!("Nueva referencia simulada aceptada; recursos recuperados");
 }
 
-fn poll(controller: &mut Rp2350MotionController<'_>) -> Option<StreamingExecutionReport> {
+fn poll(controller: &mut BenchController<'_>) -> Option<MotionExecutionReport> {
     match controller.poll() {
         Ok(report) => report,
         Err(error) => {
@@ -356,7 +400,7 @@ fn poll(controller: &mut Rp2350MotionController<'_>) -> Option<StreamingExecutio
     }
 }
 
-fn wait_for_report(controller: &mut Rp2350MotionController<'_>) -> StreamingExecutionReport {
+fn wait_for_report(controller: &mut BenchController<'_>) -> MotionExecutionReport {
     loop {
         if let Some(report) = poll(controller) {
             return report;

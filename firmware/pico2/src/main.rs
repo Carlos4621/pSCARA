@@ -16,6 +16,11 @@ mod dma_executor;
 #[cfg(not(feature = "wokwi-pio-test"))]
 mod dma_pair;
 #[cfg(all(feature = "motion-controller-bench", not(feature = "wokwi-test")))]
+mod driver_enable;
+#[cfg(all(
+    feature = "motion-controller-bench",
+    not(any(feature = "driver-enable-bench", feature = "wokwi-test"))
+))]
 mod motion_controller_bench;
 #[cfg(all(feature = "motion-controller-bench", not(feature = "wokwi-test")))]
 mod rp2350_motion_controller;
@@ -38,7 +43,10 @@ use defmt_rtt as _;
 use dma_command_buffer::DmaCommandBuffer;
 #[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
 use embedded_hal::delay::DelayNs;
-#[cfg(all(feature = "motion-controller-bench", not(feature = "wokwi-test")))]
+#[cfg(all(
+    feature = "motion-controller-bench",
+    not(any(feature = "driver-enable-bench", feature = "wokwi-test"))
+))]
 use embedded_hal::digital::InputPin;
 #[cfg(not(feature = "wokwi-test"))]
 use embedded_hal::digital::OutputPin;
@@ -66,9 +74,17 @@ use streaming_dma_executor::StreamingDmaExecutor;
 const XOSC_HZ: u32 = 12_000_000;
 const PIO_HZ: u32 = 1_000_000;
 const BLOCK_CAPACITY: usize = 128;
+#[cfg(all(
+    not(feature = "wokwi-test"),
+    any(
+        not(feature = "adafruit-feather-rp2350"),
+        feature = "driver-enable-bench"
+    )
+))]
+const ENABLE_ACTIVE_LOW: bool = true;
 #[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
 const PULSE_COUNT: usize = 10_000;
-#[cfg(not(feature = "wokwi-test"))]
+#[cfg(all(not(feature = "wokwi-test"), not(feature = "driver-enable-bench")))]
 const PREPARED_CAPACITY: usize = 8_192;
 #[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
 const BENCH_SEPARATION_MS: u32 = 1_000;
@@ -117,13 +133,6 @@ fn main() -> ! {
     assert!(system_clock_hz.is_multiple_of(PIO_HZ));
     let divisor = u16::try_from(system_clock_hz / PIO_HZ).unwrap();
     assert_ne!(divisor, 0);
-    defmt::info!(
-        "clk_sys={} Hz, PIO={} Hz, divisor={}",
-        system_clock_hz,
-        PIO_HZ,
-        divisor
-    );
-
     let timer = hal::Timer::new_timer0(pac.TIMER0, &mut pac.RESETS, &clocks);
     let sio = hal::Sio::new(pac.SIO);
     let pins = hal::gpio::Pins::new(
@@ -131,6 +140,29 @@ fn main() -> ! {
         pac.PADS_BANK0,
         sio.gpio_bank0,
         &mut pac.RESETS,
+    );
+    #[cfg(all(
+        not(feature = "wokwi-test"),
+        any(
+            not(feature = "adafruit-feather-rp2350"),
+            feature = "driver-enable-bench"
+        )
+    ))]
+    let _enable_pin = {
+        let disabled = if ENABLE_ACTIVE_LOW {
+            GpioPinState::High
+        } else {
+            GpioPinState::Low
+        };
+        let mut pin = pins.gpio6.into_push_pull_output_in_state(disabled);
+        pin.set_input_enable(true);
+        pin
+    };
+    defmt::info!(
+        "clk_sys={} Hz, PIO={} Hz, divisor={}",
+        system_clock_hz,
+        PIO_HZ,
+        divisor
     );
     // PIO usa cuatro GPIO consecutivos, en el orden STEP 1, DIR 1, STEP 2, DIR 2.
     #[cfg(all(feature = "adafruit-feather-rp2350", not(feature = "wokwi-test")))]
@@ -210,7 +242,24 @@ fn main() -> ! {
     }
     #[cfg(not(feature = "wokwi-test"))]
     {
-        #[cfg(feature = "motion-controller-bench")]
+        #[cfg(feature = "driver-enable-bench")]
+        rp2350_motion_controller::driver_enable_bench::run(
+            (executor, pio, timer),
+            u64::from(system_clock_hz),
+            _enable_pin,
+            if ENABLE_ACTIVE_LOW {
+                driver_enable::EnablePolarity::ActiveLow
+            } else {
+                driver_enable::EnablePolarity::ActiveHigh
+            },
+            [1 << output_gpios[0], 1 << output_gpios[2]],
+            // Solo se lee la entrada de los pads. El controlador conserva sus salidas.
+            || unsafe { (*pac::SIO::ptr()).gpio_in().read().bits() },
+        );
+        #[cfg(all(
+            feature = "motion-controller-bench",
+            not(feature = "driver-enable-bench")
+        ))]
         motion_controller_bench::run((executor, pio, timer), u64::from(system_clock_hz), || {
             let first_low = step_1.as_input().is_low().unwrap();
             let second_low = step_2.as_input().is_low().unwrap();

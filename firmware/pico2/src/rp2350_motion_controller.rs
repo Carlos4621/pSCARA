@@ -1,4 +1,5 @@
 use controller::{ControllerError, ControllerFault, ControllerState, MotionController};
+use embedded_hal::digital::OutputPin;
 use executor::{
     ExecutorError, PioCommandWord, PioExecutionConfig, PreparedPioCommands, PreparedPioTrajectory,
     prepare_pio_trajectory,
@@ -14,12 +15,28 @@ use rp235x_hal::{
 
 use crate::{
     dma_executor::PioExecutionError,
+    driver_enable::DriverEnable,
     streaming_dma_executor::{
         ActiveStreamingExecution, StreamingDmaExecutor, StreamingExecutionReport, StreamingPoll,
     },
 };
 
-pub type MotionResources = (StreamingDmaExecutor, PIO<PIO0>, Timer<CopyableTimer0>);
+#[cfg(feature = "driver-enable-bench")]
+#[path = "driver_enable_bench.rs"]
+pub(crate) mod driver_enable_bench;
+
+pub type MotionResources<P> = (
+    StreamingDmaExecutor,
+    PIO<PIO0>,
+    Timer<CopyableTimer0>,
+    DriverEnable<P>,
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriverState {
+    Disabled,
+    Enabled,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MotionError {
@@ -28,6 +45,15 @@ pub enum MotionError {
     Execution(PioExecutionError),
     FrequencyMismatch,
     InterMoveGuard,
+    DriversDisabled,
+    DriverEnableFailure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MotionExecutionReport {
+    pub execution: StreamingExecutionReport,
+    /// Error al solicitar la deshabilitación después de un fallo o cancelación.
+    pub disable_error: Option<MotionError>,
 }
 
 impl From<ControllerError> for MotionError {
@@ -49,8 +75,10 @@ impl From<PioExecutionError> for MotionError {
 }
 
 #[must_use = "llama a poll hasta finalizar o a cancel antes de abandonar el controlador"]
-pub struct Rp2350MotionController<'a> {
+pub struct Rp2350MotionController<'a, P: OutputPin> {
     controller: MotionController,
+    driver_enable: DriverEnable<P>,
+    driver_disable_failed: bool,
     executor: Option<StreamingDmaExecutor>,
     prepared: Option<PreparedPioTrajectory<'a>>,
     active: Option<ActiveStreamingExecution<PreparedPioCommands<'a>>>,
@@ -61,26 +89,36 @@ pub struct Rp2350MotionController<'a> {
     last_stop_us: Option<u64>,
 }
 
-impl<'a> Rp2350MotionController<'a> {
+impl<'a, P: OutputPin> Rp2350MotionController<'a, P> {
     pub fn new(
-        executor: StreamingDmaExecutor,
-        pio: PIO<PIO0>,
-        timer: Timer<CopyableTimer0>,
+        resources: MotionResources<P>,
         converter: JointToStepsConverter,
         config: PioExecutionConfig,
         system_clock_hz: u64,
-    ) -> Result<Self, (MotionResources, MotionError)> {
+    ) -> Result<Self, (MotionResources<P>, MotionError)> {
+        let (executor, pio, timer, mut driver_enable) = resources;
         let divisor = u64::from(executor.clock_divisor());
         let valid_frequency = divisor != 0
             && system_clock_hz != 0
             && system_clock_hz.is_multiple_of(divisor)
             && system_clock_hz / divisor == config.pio_frequency_hz;
         if !valid_frequency {
-            return Err(((executor, pio, timer), MotionError::FrequencyMismatch));
+            return Err((
+                (executor, pio, timer, driver_enable),
+                MotionError::FrequencyMismatch,
+            ));
+        }
+        if driver_enable.is_enabled() && driver_enable.disable().is_err() {
+            return Err((
+                (executor, pio, timer, driver_enable),
+                MotionError::DriverEnableFailure,
+            ));
         }
 
         Ok(Self {
             controller: MotionController::new(),
+            driver_enable,
+            driver_disable_failed: false,
             executor: Some(executor),
             prepared: None,
             active: None,
@@ -96,6 +134,59 @@ impl<'a> Rp2350MotionController<'a> {
         self.controller.state()
     }
 
+    /// Estado de la última orden aceptada por el GPIO.
+    pub fn driver_state(&self) -> DriverState {
+        if self.driver_enable.is_enabled() {
+            DriverState::Enabled
+        } else {
+            DriverState::Disabled
+        }
+    }
+
+    /// Indica que la última solicitud de deshabilitación al GPIO falló.
+    pub fn driver_disable_failed(&self) -> bool {
+        self.driver_disable_failed
+    }
+
+    pub fn enable_drivers(&mut self) -> Result<(), MotionError> {
+        if !matches!(
+            self.state(),
+            ControllerState::Unreferenced | ControllerState::Idle { .. }
+        ) {
+            return Err(ControllerError::InvalidState.into());
+        }
+        if self.driver_disable_failed {
+            return Err(MotionError::DriverEnableFailure);
+        }
+        if self.driver_enable.enable().is_err() {
+            let _ = self.disable_drivers();
+            return Err(MotionError::DriverEnableFailure);
+        }
+        Ok(())
+    }
+
+    pub fn disable_drivers(&mut self) -> Result<(), MotionError> {
+        if matches!(self.state(), ControllerState::Running { .. }) {
+            let report = self.cancel()?;
+            if let Some(error) = report.disable_error {
+                return Err(error);
+            }
+            return match report.execution.result {
+                Err(PioExecutionError::Cancelled) => Ok(()),
+                result => result.map_err(Into::into),
+            };
+        }
+        let disabled = self.drive_disabled();
+        if matches!(
+            self.state(),
+            ControllerState::Idle { .. } | ControllerState::Ready { .. }
+        ) {
+            self.controller.invalidate_position()?;
+            self.prepared = None;
+        }
+        disabled
+    }
+
     pub fn commanded_position(&self) -> Option<MotorSteps> {
         self.controller.commanded_position()
     }
@@ -105,11 +196,18 @@ impl<'a> Rp2350MotionController<'a> {
     }
 
     pub fn reference_position(&mut self, position: MotorSteps) -> Result<(), MotionError> {
+        self.require_enabled()?;
         self.controller.reference_position(position)?;
         Ok(())
     }
 
     pub fn clear_fault(&mut self) -> Result<(), MotionError> {
+        if !matches!(self.state(), ControllerState::Fault { .. }) {
+            return Err(ControllerError::InvalidState.into());
+        }
+        if self.driver_disable_failed {
+            self.drive_disabled()?;
+        }
         self.controller.clear_fault()?;
         Ok(())
     }
@@ -121,9 +219,13 @@ impl<'a> Rp2350MotionController<'a> {
     }
 
     pub fn invalidate_position(&mut self) -> Result<(), MotionError> {
-        self.controller.invalidate_position()?;
-        self.prepared = None;
-        Ok(())
+        if !matches!(
+            self.state(),
+            ControllerState::Idle { .. } | ControllerState::Ready { .. }
+        ) {
+            return Err(ControllerError::InvalidState.into());
+        }
+        self.disable_drivers()
     }
 
     pub fn prepare(
@@ -154,6 +256,7 @@ impl<'a> Rp2350MotionController<'a> {
         if !matches!(self.state(), ControllerState::Ready { .. }) {
             return Err(ControllerError::InvalidState.into());
         }
+        self.require_enabled()?;
         let now = self.timer.get_counter().ticks();
         if let Some(last_stop) = self.last_stop_us
             && now.wrapping_sub(last_stop) < self.inter_move_guard_us()
@@ -181,6 +284,7 @@ impl<'a> Rp2350MotionController<'a> {
                 Ok(())
             }
             Err((executor, error)) => {
+                let _ = self.drive_disabled();
                 self.restore_executor(executor);
                 self.controller
                     .finish_failure(ControllerFault::ExecutionFailed)
@@ -194,7 +298,7 @@ impl<'a> Rp2350MotionController<'a> {
         self.active.as_ref()?.running_elapsed_us(&self.timer)
     }
 
-    pub fn poll(&mut self) -> Result<Option<StreamingExecutionReport>, MotionError> {
+    pub fn poll(&mut self) -> Result<Option<MotionExecutionReport>, MotionError> {
         if !matches!(self.state(), ControllerState::Running { .. }) {
             return Err(ControllerError::InvalidState.into());
         }
@@ -209,6 +313,11 @@ impl<'a> Rp2350MotionController<'a> {
                 Ok(None)
             }
             StreamingPoll::Finished { executor, report } => {
+                let disable_error = if report.result.is_err() {
+                    self.drive_disabled().err()
+                } else {
+                    None
+                };
                 self.restore_executor(executor);
                 if report.result.is_ok() {
                     self.controller.finish_success()?;
@@ -216,16 +325,20 @@ impl<'a> Rp2350MotionController<'a> {
                     self.controller
                         .finish_failure(ControllerFault::ExecutionFailed)?;
                 }
-                Ok(Some(report))
+                Ok(Some(MotionExecutionReport {
+                    execution: report,
+                    disable_error,
+                }))
             }
         }
     }
 
-    pub fn cancel(&mut self) -> Result<StreamingExecutionReport, MotionError> {
+    pub fn cancel(&mut self) -> Result<MotionExecutionReport, MotionError> {
         if !matches!(self.state(), ControllerState::Running { .. }) {
             return Err(ControllerError::InvalidState.into());
         }
 
+        let disable_error = self.drive_disabled().err();
         let active = self
             .active
             .take()
@@ -237,7 +350,10 @@ impl<'a> Rp2350MotionController<'a> {
             _ => ControllerFault::ExecutionFailed,
         };
         self.controller.finish_failure(reason)?;
-        Ok(report)
+        Ok(MotionExecutionReport {
+            execution: report,
+            disable_error,
+        })
     }
 
     /// Consume un controlador detenido para reutilizar sus recursos en otro caso del banco.
@@ -245,14 +361,33 @@ impl<'a> Rp2350MotionController<'a> {
         clippy::result_large_err,
         reason = "devuelve el controlador activo intacto y sin asignar memoria"
     )]
-    pub(crate) fn into_resources(self) -> Result<MotionResources, Self> {
+    pub(crate) fn into_resources(self) -> Result<MotionResources<P>, Self> {
         if self.active.is_some() {
             return Err(self);
         }
         let executor = self
             .executor
             .expect("un controlador detenido conserva el ejecutor");
-        Ok((executor, self.pio, self.timer))
+        Ok((executor, self.pio, self.timer, self.driver_enable))
+    }
+
+    fn drive_disabled(&mut self) -> Result<(), MotionError> {
+        let result = self
+            .driver_enable
+            .disable()
+            .map_err(|_| MotionError::DriverEnableFailure);
+        self.driver_disable_failed = result.is_err();
+        result
+    }
+
+    fn require_enabled(&self) -> Result<(), MotionError> {
+        if self.driver_disable_failed {
+            return Err(MotionError::DriverEnableFailure);
+        }
+        if !self.driver_enable.is_enabled() {
+            return Err(MotionError::DriversDisabled);
+        }
+        Ok(())
     }
 
     fn restore_executor(&mut self, executor: StreamingDmaExecutor) {

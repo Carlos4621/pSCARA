@@ -19,10 +19,17 @@ mod dma_pair;
 mod driver_enable;
 #[cfg(all(
     feature = "motion-controller-bench",
-    not(any(feature = "driver-enable-bench", feature = "wokwi-test"))
+    not(any(
+        feature = "driver-enable-bench",
+        feature = "watchdog-bench",
+        feature = "wokwi-test"
+    ))
 ))]
 mod motion_controller_bench;
-#[cfg(all(feature = "motion-controller-bench", not(feature = "wokwi-test")))]
+#[cfg(all(
+    feature = "motion-controller-bench",
+    not(any(feature = "watchdog-bench", feature = "wokwi-test"))
+))]
 mod rp2350_motion_controller;
 #[cfg(not(feature = "wokwi-pio-test"))]
 mod streaming_dma_executor;
@@ -31,6 +38,8 @@ mod streaming_dma_executor;
     not(any(feature = "motion-controller-bench", feature = "wokwi-test"))
 ))]
 mod transition_estimation_benchmark;
+#[cfg(all(feature = "watchdog-bench", not(feature = "wokwi-test")))]
+mod watchdog_bench;
 #[cfg(feature = "wokwi-test")]
 mod wokwi_test;
 
@@ -38,6 +47,12 @@ mod wokwi_test;
 use benchmark::{
     SYNTHETIC_INITIAL_LEVELS, command_checksum, measure_execution, synthetic_step_commands,
 };
+// Estas variantes seleccionan otro banco aunque la dependencia quede activada.
+#[cfg(all(
+    feature = "motion-controller-bench",
+    any(feature = "watchdog-bench", feature = "wokwi-test")
+))]
+use controller as _;
 use defmt_rtt as _;
 #[cfg(not(feature = "wokwi-pio-test"))]
 use dma_command_buffer::DmaCommandBuffer;
@@ -45,10 +60,14 @@ use dma_command_buffer::DmaCommandBuffer;
 use embedded_hal::delay::DelayNs;
 #[cfg(all(
     feature = "motion-controller-bench",
-    not(any(feature = "driver-enable-bench", feature = "wokwi-test"))
+    not(any(
+        feature = "driver-enable-bench",
+        feature = "watchdog-bench",
+        feature = "wokwi-test"
+    ))
 ))]
 use embedded_hal::digital::InputPin;
-#[cfg(not(feature = "wokwi-test"))]
+#[cfg(not(any(feature = "watchdog-bench", feature = "wokwi-test")))]
 use embedded_hal::digital::OutputPin;
 #[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
 use executor::{PioCommandWord, PioExecutionConfig, prepare_pio_trajectory};
@@ -78,13 +97,18 @@ const BLOCK_CAPACITY: usize = 128;
     not(feature = "wokwi-test"),
     any(
         not(feature = "adafruit-feather-rp2350"),
-        feature = "driver-enable-bench"
+        feature = "driver-enable-bench",
+        feature = "watchdog-bench"
     )
 ))]
 const ENABLE_ACTIVE_LOW: bool = true;
 #[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
 const PULSE_COUNT: usize = 10_000;
-#[cfg(all(not(feature = "wokwi-test"), not(feature = "driver-enable-bench")))]
+#[cfg(not(any(
+    feature = "driver-enable-bench",
+    feature = "watchdog-bench",
+    feature = "wokwi-test"
+)))]
 const PREPARED_CAPACITY: usize = 8_192;
 #[cfg(not(any(feature = "motion-controller-bench", feature = "wokwi-test")))]
 const BENCH_SEPARATION_MS: u32 = 1_000;
@@ -145,11 +169,12 @@ fn main() -> ! {
         not(feature = "wokwi-test"),
         any(
             not(feature = "adafruit-feather-rp2350"),
-            feature = "driver-enable-bench"
+            feature = "driver-enable-bench",
+            feature = "watchdog-bench"
         )
     ))]
     let _enable_pin = {
-        let disabled = if ENABLE_ACTIVE_LOW {
+        let disabled = if cfg!(feature = "watchdog-bench") || ENABLE_ACTIVE_LOW {
             GpioPinState::High
         } else {
             GpioPinState::Low
@@ -166,7 +191,7 @@ fn main() -> ! {
     );
     // PIO usa cuatro GPIO consecutivos, en el orden STEP 1, DIR 1, STEP 2, DIR 2.
     #[cfg(all(feature = "adafruit-feather-rp2350", not(feature = "wokwi-test")))]
-    let (status_led, step_1, dir_1, step_2, dir_2) = (
+    let (_status_led, step_1, dir_1, step_2, dir_2) = (
         pins.gpio7,
         pins.gpio26,
         pins.gpio27,
@@ -174,13 +199,13 @@ fn main() -> ! {
         pins.gpio29,
     );
     #[cfg(not(any(feature = "adafruit-feather-rp2350", feature = "wokwi-test")))]
-    let (status_led, step_1, dir_1, step_2, dir_2) =
+    let (_status_led, step_1, dir_1, step_2, dir_2) =
         (pins.gpio25, pins.gpio2, pins.gpio3, pins.gpio4, pins.gpio5);
     #[cfg(feature = "wokwi-test")]
     let (marker_pin, step_1, dir_1, step_2, dir_2) =
         (pins.gpio6, pins.gpio2, pins.gpio3, pins.gpio4, pins.gpio5);
-    #[cfg(not(feature = "wokwi-test"))]
-    let mut led = status_led.into_push_pull_output_in_state(GpioPinState::Low);
+    #[cfg(not(any(feature = "watchdog-bench", feature = "wokwi-test")))]
+    let mut led = _status_led.into_push_pull_output_in_state(GpioPinState::Low);
     let output_gpios = [
         step_1.id().num,
         dir_1.id().num,
@@ -240,7 +265,15 @@ fn main() -> ! {
             assert!(marker_tx.write(u32::from(high)));
         });
     }
-    #[cfg(not(feature = "wokwi-test"))]
+    #[cfg(all(feature = "watchdog-bench", not(feature = "wokwi-test")))]
+    watchdog_bench::run(
+        (executor, pio, timer),
+        watchdog,
+        pac.PSM,
+        _enable_pin,
+        pins.gpio8.into_push_pull_output_in_state(GpioPinState::Low),
+    );
+    #[cfg(not(any(feature = "watchdog-bench", feature = "wokwi-test")))]
     {
         #[cfg(feature = "driver-enable-bench")]
         rp2350_motion_controller::driver_enable_bench::run(
@@ -269,6 +302,7 @@ fn main() -> ! {
         run_benchmark(executor, pio, timer);
         led.set_high().unwrap();
     }
+    #[cfg(any(not(feature = "watchdog-bench"), feature = "wokwi-test"))]
     loop {
         cortex_m::asm::wfi();
     }

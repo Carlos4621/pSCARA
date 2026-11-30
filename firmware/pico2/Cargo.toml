@@ -20,6 +20,7 @@ transition-estimation-bench = ["planner/transition-estimation"]
 transition-hinted = ["planner/transition-hinted"]
 transition-hinted-noinline = ["planner/transition-hinted-noinline"]
 transition-inverse-cache = ["planner/transition-inverse-cache"]
+watchdog-bench = ["motion-controller-bench", "defmt-rtt/disable-blocking-mode"]
 wokwi-test = ["dep:scara-wokwi"]
 wokwi-pio-test = ["wokwi-test"]
 

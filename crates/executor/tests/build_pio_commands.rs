@@ -290,14 +290,12 @@ fn prepared_pio_round_trip_emits_the_expected_signed_displacements() -> Result<(
     Ok(())
 }
 
-#[test]
-fn motor_bringup_round_trip_emits_800_steps_in_each_direction() -> Result<(), ExecutorError> {
-    const STEP1: u8 = 0b0001;
-    const DIR1: u8 = 0b0010;
-    const STEP2: u8 = 0b0100;
-    const DIR2: u8 = 0b1000;
-
-    let points = points([[0.0, 0.0], [core::f64::consts::FRAC_PI_8, 0.0], [0.0, 0.0]]);
+fn motor_bringup_round_trip_step_counts(
+    midpoint: [f64; 2],
+    midpoint_steps: [i32; 2],
+    storage: &mut [PioCommandWord],
+) -> Result<[[usize; 2]; 2], ExecutorError> {
+    let points = points([[0.0, 0.0], midpoint, [0.0, 0.0]]);
     let limits = (
         JointVelocityLimits::new(0.1, 0.1)?,
         JointAccelerationLimits::new(0.5, 0.5)?,
@@ -305,14 +303,14 @@ fn motor_bringup_round_trip_emits_800_steps_in_each_direction() -> Result<(), Ex
     let profiles = timed_path(&points, &[0.0; 3], &limits);
     let steps_per_radian = 200.0 * 16.0 * 4.0 / core::f64::consts::TAU;
     let converter = JointToStepsConverter::new(steps_per_radian, steps_per_radian)?;
-    let mut storage = [PioCommandWord::END; 4_096];
+    let config = pico2_benchmark_config();
     let prepared = prepare_pio_trajectory(
         profiles,
         converter,
-        pico2_benchmark_config(),
+        config,
         &mut [0; 4],
         &mut [PinOperationBatch::new(0); 64],
-        &mut storage,
+        storage,
     )?;
 
     let origin = MotorSteps {
@@ -325,38 +323,104 @@ fn motor_bringup_round_trip_emits_800_steps_in_each_direction() -> Result<(), Ex
     assert_eq!(*end, PioCommandWord::END);
 
     let mut previous_levels = prepared.initial_levels();
-    let mut positive_first_steps = 0;
-    let mut negative_first_steps = 0;
-    let mut positive_second_steps = 0;
-    let mut negative_second_steps = 0;
+    let mut counts = [[0; 2]; 2];
+    let mut position = [0; 2];
+    let mut reached_midpoint = false;
+    let [first_target, second_target] = midpoint_steps;
+    // Cada eje aporta como máximo medio micropaso de redondeo al producto cruzado.
+    let quantization_limit = (first_target.abs() + second_target.abs()) / 2;
+    let pins = [
+        (0b0001, 0b0010, config.first_positive_is_high),
+        (0b0100, 0b1000, config.second_positive_is_high),
+    ];
 
     for frame in frames {
         let levels = frame.levels().expect("END debe ser la última palabra");
         let rising = levels & !previous_levels;
-        if rising & STEP1 != 0 {
-            assert_eq!((levels ^ previous_levels) & DIR1, 0);
-            if levels & DIR1 != 0 {
-                assert_eq!(negative_first_steps, 0, "la ida debe preceder a la vuelta");
-                positive_first_steps += 1;
-            } else {
-                negative_first_steps += 1;
+        for (motor, (step, dir, positive_is_high)) in pins.into_iter().enumerate() {
+            if rising & step == 0 {
+                continue;
             }
-        }
-        if rising & STEP2 != 0 {
-            if levels & DIR2 != 0 {
-                positive_second_steps += 1;
+            assert_eq!((levels ^ previous_levels) & dir, 0);
+            let positive = (levels & dir != 0) == positive_is_high;
+            let direction_index = usize::from(!positive);
+            let outbound_index = usize::from(midpoint_steps[motor] < 0);
+            if direction_index == outbound_index {
+                assert_eq!(counts[motor][1 - outbound_index], 0, "ida tras vuelta");
             } else {
-                negative_second_steps += 1;
+                assert!(reached_midpoint, "vuelta antes de completar la ida");
             }
+            counts[motor][direction_index] += 1;
+            position[motor] += if positive { 1 } else { -1 };
         }
+        reached_midpoint |= position == midpoint_steps;
+        let [first, second] = position;
+        let coordination_error = second_target * first - first_target * second;
+        assert!(
+            coordination_error.abs() <= quantization_limit,
+            "coordinación fuera del margen de cuantización en {position:?}"
+        );
         previous_levels = levels;
     }
+
+    assert!(reached_midpoint);
+    assert_eq!(position, [0, 0]);
+    assert_eq!(previous_levels & 0b0101, 0);
+    Ok(counts)
+}
+
+#[test]
+fn motor_bringup_round_trip_emits_800_steps_in_each_direction() -> Result<(), ExecutorError> {
+    let [
+        [positive_first_steps, negative_first_steps],
+        [positive_second_steps, negative_second_steps],
+    ] = motor_bringup_round_trip_step_counts(
+        [core::f64::consts::FRAC_PI_8, 0.0],
+        [800, 0],
+        &mut [PioCommandWord::END; 4_096],
+    )?;
 
     assert_eq!(positive_first_steps, 800);
     assert_eq!(negative_first_steps, 800);
     assert_eq!(positive_second_steps, 0);
     assert_eq!(negative_second_steps, 0);
-    assert_eq!(previous_levels & (STEP1 | STEP2), 0);
+    Ok(())
+}
+
+#[test]
+fn motor_bringup_second_axis_round_trip() -> Result<(), ExecutorError> {
+    let [
+        [positive_first_steps, negative_first_steps],
+        [positive_second_steps, negative_second_steps],
+    ] = motor_bringup_round_trip_step_counts(
+        [0.0, core::f64::consts::FRAC_PI_8],
+        [0, 800],
+        &mut [PioCommandWord::END; 4_096],
+    )?;
+
+    assert_eq!(positive_first_steps, 0);
+    assert_eq!(negative_first_steps, 0);
+    assert_eq!(positive_second_steps, 800);
+    assert_eq!(negative_second_steps, 800);
+    Ok(())
+}
+
+#[test]
+fn motor_bringup_coordinated_round_trip() -> Result<(), ExecutorError> {
+    let first = core::f64::consts::FRAC_PI_8;
+    let [
+        [positive_first_steps, negative_first_steps],
+        [positive_second_steps, negative_second_steps],
+    ] = motor_bringup_round_trip_step_counts(
+        [first, -first / 2.0],
+        [800, -400],
+        &mut [PioCommandWord::END; 8_192],
+    )?;
+
+    assert_eq!(positive_first_steps, 800);
+    assert_eq!(negative_first_steps, 800);
+    assert_eq!(positive_second_steps, 400);
+    assert_eq!(negative_second_steps, 400);
     Ok(())
 }
 

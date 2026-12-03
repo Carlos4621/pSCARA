@@ -30,7 +30,8 @@ const MICROSTEPS: f64 = 16.0;
 const GEAR_RATIO: f64 = 4.0;
 const STEPS_PER_RADIAN: f64 =
     MOTOR_STEPS_PER_REVOLUTION * MICROSTEPS * GEAR_RATIO / core::f64::consts::TAU;
-const DISPLACEMENT_RAD: f64 = core::f64::consts::FRAC_PI_8;
+const FIRST_DISPLACEMENT_RAD: f64 = core::f64::consts::FRAC_PI_8;
+const SECOND_DISPLACEMENT_RAD: f64 = -core::f64::consts::FRAC_PI_8 / 2.0;
 const MAX_VELOCITY: f64 = 0.1;
 const MAX_ACCELERATION: f64 = 0.5;
 const EXECUTION_TIMEOUT_US: u64 = 12_000_000;
@@ -38,7 +39,7 @@ const PREPARATION_TIMEOUT_US: u32 = 5_000_000;
 const WATCHDOG_US: u32 = 100_000;
 const STABILIZATION_MS: u32 = 200;
 const CHECK_INTERVAL_MS: u32 = 10;
-const STORAGE_CAPACITY: usize = 4_096;
+const STORAGE_CAPACITY: usize = 8_192;
 const ENABLE_MASK: u32 = 1 << 6;
 const AUTHORIZE_MOVEMENT: u32 = 0x5343_4153;
 const ORIGIN: MotorSteps = MotorSteps {
@@ -121,7 +122,7 @@ pub(crate) fn run(
     };
     let points = [
         JointAngles::new(0.0, 0.0).unwrap(),
-        JointAngles::new(DISPLACEMENT_RAD, 0.0).unwrap(),
+        JointAngles::new(FIRST_DISPLACEMENT_RAD, SECOND_DISPLACEMENT_RAD).unwrap(),
         JointAngles::new(0.0, 0.0).unwrap(),
     ];
     let velocity = JointVelocityLimits::new(MAX_VELOCITY, MAX_VELOCITY).unwrap();

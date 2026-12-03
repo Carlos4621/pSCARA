@@ -30,7 +30,7 @@ const MICROSTEPS: f64 = 16.0;
 const GEAR_RATIO: f64 = 4.0;
 const STEPS_PER_RADIAN: f64 =
     MOTOR_STEPS_PER_REVOLUTION * MICROSTEPS * GEAR_RATIO / core::f64::consts::TAU;
-const DISPLACEMENT_RAD: f64 = 0.05;
+const DISPLACEMENT_RAD: f64 = 0.10;
 const MAX_VELOCITY: f64 = 0.1;
 const MAX_ACCELERATION: f64 = 0.5;
 const EXECUTION_TIMEOUT_US: u64 = 2_000_000;
@@ -45,7 +45,7 @@ const ORIGIN: MotorSteps = MotorSteps {
     second: 0,
 };
 const TARGET: MotorSteps = MotorSteps {
-    first: 102,
+    first: 204,
     second: 0,
 };
 

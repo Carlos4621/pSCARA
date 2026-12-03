@@ -30,14 +30,15 @@ const MICROSTEPS: f64 = 16.0;
 const GEAR_RATIO: f64 = 4.0;
 const STEPS_PER_RADIAN: f64 =
     MOTOR_STEPS_PER_REVOLUTION * MICROSTEPS * GEAR_RATIO / core::f64::consts::TAU;
-const DISPLACEMENT_RAD: f64 = 0.10;
+const DISPLACEMENT_RAD: f64 = core::f64::consts::FRAC_PI_2;
 const MAX_VELOCITY: f64 = 0.1;
 const MAX_ACCELERATION: f64 = 0.5;
-const EXECUTION_TIMEOUT_US: u64 = 2_000_000;
+const EXECUTION_TIMEOUT_US: u64 = 20_000_000;
+const PREPARATION_TIMEOUT_US: u32 = 5_000_000;
 const WATCHDOG_US: u32 = 100_000;
 const STABILIZATION_MS: u32 = 200;
 const CHECK_INTERVAL_MS: u32 = 10;
-const STORAGE_CAPACITY: usize = 512;
+const STORAGE_CAPACITY: usize = 6_408;
 const ENABLE_MASK: u32 = 1 << 6;
 const AUTHORIZE_MOVEMENT: u32 = 0x5343_4153;
 const ORIGIN: MotorSteps = MotorSteps {
@@ -45,7 +46,7 @@ const ORIGIN: MotorSteps = MotorSteps {
     second: 0,
 };
 const TARGET: MotorSteps = MotorSteps {
-    first: 204,
+    first: 3_200,
     second: 0,
 };
 
@@ -62,8 +63,6 @@ static MOTOR_BRINGUP_AUTHORIZE: AtomicU32 = AtomicU32::new(0);
 enum BringupError {
     Motion(MotionError),
     InvalidEnableLevel,
-    PreparationDeadline,
-    UnexpectedTarget,
 }
 
 impl From<MotionError> for BringupError {
@@ -85,7 +84,6 @@ pub(crate) fn run(
     let driver = DriverEnable::new(enable_pin, EnablePolarity::ActiveLow).unwrap();
     require_disabled_pad();
     defmt::info!("Driver desactivado");
-    defmt::info!("Watchdog activo: {} us", WATCHDOG_US);
     if reset_reason.timer().bit() || reset_reason.force().bit() {
         defmt::warn!(
             "Reinicio por watchdog: fase previa=0x{=u32:x}, expiracion={}, forzado={}",
@@ -94,7 +92,11 @@ pub(crate) fn run(
             reset_reason.force().bit()
         );
         if reset_reason.timer().bit() && previous_phase == PREPARING {
-            defmt::error!("La preparacion excedio la ventana de {} us", WATCHDOG_US);
+            defmt::error!(
+                "La preparacion excedio la ventana de {} us",
+                PREPARATION_TIMEOUT_US
+            );
+            stop_disabled(&mut watchdog, &mut timer);
         }
     }
 
@@ -130,6 +132,44 @@ pub(crate) fn run(
         [PioCommandWord::END; STORAGE_CAPACITY])
     .unwrap();
 
+    require_disabled_pad();
+    watchdog.write_scratch(Scratch0, PREPARING);
+    start_watchdog(&mut watchdog, &psm, PREPARATION_TIMEOUT_US);
+    defmt::info!("Watchdog de preparacion: {} us", PREPARATION_TIMEOUT_US);
+    let started = timer.get_counter().ticks();
+    let staged_target = motion.stage_trajectory(
+        profiles,
+        &mut [0; 2],
+        &mut [PinOperationBatch::new(0); 64],
+        storage,
+    );
+    let preparation_us = timer.get_counter().ticks().wrapping_sub(started);
+    start_watchdog(&mut watchdog, &psm, WATCHDOG_US);
+    require_disabled_pad();
+    defmt::info!("Watchdog de movimiento: {} us", WATCHDOG_US);
+    if preparation_us >= u64::from(PREPARATION_TIMEOUT_US) {
+        defmt::error!("Preparacion fuera de plazo");
+        stop_disabled(&mut watchdog, &mut timer);
+    }
+    match staged_target {
+        Ok(target) if target == TARGET => {}
+        Ok(target) => {
+            defmt::error!(
+                "Objetivo preparado inesperado: ({}, {})",
+                target.first,
+                target.second
+            );
+            stop_disabled(&mut watchdog, &mut timer);
+        }
+        Err(error) => {
+            defmt::error!("Preparacion: {:?}", defmt::Debug2Format(&error));
+            stop_disabled(&mut watchdog, &mut timer);
+        }
+    }
+    defmt::info!("Preparacion de trayectoria completada");
+    defmt::info!("Objetivo: ({}, {})", TARGET.first, TARGET.second);
+    defmt::info!("Tiempo de preparacion: {} us", preparation_us);
+
     MOTOR_BRINGUP_AUTHORIZE.store(0, Ordering::Relaxed);
     watchdog.write_scratch(Scratch0, WAITING);
     defmt::info!(
@@ -149,7 +189,7 @@ pub(crate) fn run(
     defmt::info!("Movimiento autorizado");
 
     // Tanto el éxito como cualquier error pasan por la deshabilitación antes del informe.
-    let result = move_once(&mut motion, &mut watchdog, &mut timer, profiles, storage);
+    let result = move_once(&mut motion, &mut watchdog, &mut timer);
     let final_position = motion.commanded_position();
     watchdog.write_scratch(Scratch0, DISABLING);
     let disable_result = motion.disable_drivers();
@@ -183,20 +223,13 @@ pub(crate) fn run(
     } else {
         defmt::error!("Prueba terminada con fallo");
     }
-    watchdog.write_scratch(Scratch0, STOPPED);
-    loop {
-        require_disabled_pad();
-        watchdog.feed();
-        timer.delay_ms(CHECK_INTERVAL_MS);
-    }
+    stop_disabled(&mut watchdog, &mut timer);
 }
 
-fn move_once<'a>(
-    motion: &mut Rp2350MotionController<'a, impl OutputPin>,
+fn move_once(
+    motion: &mut Rp2350MotionController<'_, impl OutputPin>,
     watchdog: &mut Watchdog,
     timer: &mut Timer<CopyableTimer0>,
-    profiles: TimedCoordinatedJointPathProfiles<'_>,
-    storage: &'a mut [PioCommandWord],
 ) -> Result<MotionExecutionReport, BringupError> {
     watchdog.write_scratch(Scratch0, STABILIZING);
     motion.enable_drivers()?;
@@ -211,26 +244,8 @@ fn move_once<'a>(
 
     motion.reference_position(ORIGIN)?;
     defmt::info!("Referencia relativa: (0, 0)");
-    watchdog.write_scratch(Scratch0, PREPARING);
+    motion.accept_staged()?;
     watchdog.feed();
-    let started = timer.get_counter().ticks();
-    motion.prepare(
-        profiles,
-        &mut [0; 2],
-        &mut [PinOperationBatch::new(0); 64],
-        storage,
-    )?;
-    let preparation_us = timer.get_counter().ticks().wrapping_sub(started);
-    if preparation_us >= u64::from(WATCHDOG_US) {
-        return Err(BringupError::PreparationDeadline);
-    }
-    if motion.target_position() != Some(TARGET) {
-        return Err(BringupError::UnexpectedTarget);
-    }
-    watchdog.feed();
-    defmt::info!("Preparacion de trayectoria completada");
-    defmt::info!("Objetivo: ({}, {})", TARGET.first, TARGET.second);
-    defmt::info!("Tiempo de preparacion: {} us", preparation_us);
 
     watchdog.write_scratch(Scratch0, RUNNING);
     motion.start(EXECUTION_TIMEOUT_US)?;
@@ -264,10 +279,6 @@ fn log_result(result: Result<MotionExecutionReport, BringupError>) -> bool {
                     defmt::error!("Movimiento: {:?}", defmt::Debug2Format(&error))
                 }
                 BringupError::InvalidEnableLevel => defmt::error!("GP6 no indica ENABLE activo"),
-                BringupError::PreparationDeadline => defmt::error!("Preparacion fuera de plazo"),
-                BringupError::UnexpectedTarget => {
-                    defmt::error!("Objetivo preparado distinto de (102, 0)")
-                }
             }
             false
         }
@@ -283,6 +294,15 @@ fn require_disabled_pad() {
     if !enable_is_high() {
         defmt::error!("GP6 no indica ENABLE desactivado; watchdog sin recarga");
         wait_for_watchdog_reset();
+    }
+}
+
+fn stop_disabled(watchdog: &mut Watchdog, timer: &mut Timer<CopyableTimer0>) -> ! {
+    watchdog.write_scratch(Scratch0, STOPPED);
+    loop {
+        require_disabled_pad();
+        watchdog.feed();
+        timer.delay_ms(CHECK_INTERVAL_MS);
     }
 }
 

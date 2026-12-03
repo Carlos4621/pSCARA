@@ -80,7 +80,8 @@ pub struct Rp2350MotionController<'a, P: OutputPin> {
     driver_enable: DriverEnable<P>,
     driver_disable_failed: bool,
     executor: Option<StreamingDmaExecutor>,
-    prepared: Option<PreparedPioTrajectory<'a>>,
+    // MotionController debe estar en Ready para consumir esta trayectoria.
+    trajectory: Option<PreparedPioTrajectory<'a>>,
     active: Option<ActiveStreamingExecution<PreparedPioCommands<'a>>>,
     pio: PIO<PIO0>,
     timer: Timer<CopyableTimer0>,
@@ -120,7 +121,7 @@ impl<'a, P: OutputPin> Rp2350MotionController<'a, P> {
             driver_enable,
             driver_disable_failed: false,
             executor: Some(executor),
-            prepared: None,
+            trajectory: None,
             active: None,
             pio,
             timer,
@@ -177,12 +178,12 @@ impl<'a, P: OutputPin> Rp2350MotionController<'a, P> {
             };
         }
         let disabled = self.drive_disabled();
+        self.trajectory = None;
         if matches!(
             self.state(),
             ControllerState::Idle { .. } | ControllerState::Ready { .. }
         ) {
             self.controller.invalidate_position()?;
-            self.prepared = None;
         }
         disabled
     }
@@ -191,6 +192,7 @@ impl<'a, P: OutputPin> Rp2350MotionController<'a, P> {
         self.controller.commanded_position()
     }
 
+    #[cfg(feature = "motion-controller-bench")]
     pub fn target_position(&self) -> Option<MotorSteps> {
         self.controller.target_position()
     }
@@ -216,7 +218,7 @@ impl<'a, P: OutputPin> Rp2350MotionController<'a, P> {
     #[cfg(feature = "motion-controller-bench")]
     pub fn discard_prepared(&mut self) -> Result<(), MotionError> {
         self.controller.discard_prepared()?;
-        self.prepared = None;
+        self.trajectory = None;
         Ok(())
     }
 
@@ -231,6 +233,7 @@ impl<'a, P: OutputPin> Rp2350MotionController<'a, P> {
         self.disable_drivers()
     }
 
+    #[cfg(feature = "motion-controller-bench")]
     pub fn prepare(
         &mut self,
         profiles: TimedCoordinatedJointPathProfiles<'_>,
@@ -242,17 +245,62 @@ impl<'a, P: OutputPin> Rp2350MotionController<'a, P> {
             return Err(ControllerError::InvalidState.into());
         }
 
-        let trajectory = prepare_pio_trajectory(
+        let trajectory = self.plan_trajectory(profiles, boundaries, operations, storage)?;
+        self.controller.accept_prepared(&trajectory)?;
+        self.trajectory = Some(trajectory);
+        Ok(())
+    }
+
+    /// Guarda los comandos y devuelve su destino sin referenciar ni armar el controlador.
+    #[cfg(feature = "motor-bringup")]
+    pub(crate) fn stage_trajectory(
+        &mut self,
+        profiles: TimedCoordinatedJointPathProfiles<'_>,
+        boundaries: &mut [u64],
+        operations: &mut [PinOperationBatch],
+        storage: &'a mut [PioCommandWord],
+    ) -> Result<MotorSteps, MotionError> {
+        if self.driver_disable_failed {
+            return Err(MotionError::DriverEnableFailure);
+        }
+        if self.state() != ControllerState::Unreferenced || self.driver_enable.is_enabled() {
+            return Err(ControllerError::InvalidState.into());
+        }
+
+        self.trajectory = None;
+        let trajectory = self.plan_trajectory(profiles, boundaries, operations, storage)?;
+        let target = trajectory.target_position();
+        self.trajectory = Some(trajectory);
+        Ok(target)
+    }
+
+    /// Valida el origen contra la referencia que registró MotionController.
+    #[cfg(feature = "motor-bringup")]
+    pub(crate) fn accept_staged(&mut self) -> Result<(), MotionError> {
+        self.require_enabled()?;
+        let trajectory = self
+            .trajectory
+            .as_ref()
+            .ok_or(ControllerError::InvalidState)?;
+        self.controller.accept_prepared(trajectory)?;
+        Ok(())
+    }
+
+    fn plan_trajectory(
+        &self,
+        profiles: TimedCoordinatedJointPathProfiles<'_>,
+        boundaries: &mut [u64],
+        operations: &mut [PinOperationBatch],
+        storage: &'a mut [PioCommandWord],
+    ) -> Result<PreparedPioTrajectory<'a>, MotionError> {
+        Ok(prepare_pio_trajectory(
             profiles,
             self.converter,
             self.config,
             boundaries,
             operations,
             storage,
-        )?;
-        self.controller.accept_prepared(&trajectory)?;
-        self.prepared = Some(trajectory);
-        Ok(())
+        )?)
     }
 
     pub fn start(&mut self, timeout_us: u64) -> Result<(), MotionError> {
@@ -269,7 +317,7 @@ impl<'a, P: OutputPin> Rp2350MotionController<'a, P> {
         let setup_guard = self.initial_setup_guard_us();
         self.controller.start()?;
         let trajectory = self
-            .prepared
+            .trajectory
             .take()
             .expect("Ready requiere una trayectoria");
         let executor = self.executor.take().expect("Ready requiere un ejecutor");

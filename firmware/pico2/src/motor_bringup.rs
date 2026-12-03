@@ -30,15 +30,15 @@ const MICROSTEPS: f64 = 16.0;
 const GEAR_RATIO: f64 = 4.0;
 const STEPS_PER_RADIAN: f64 =
     MOTOR_STEPS_PER_REVOLUTION * MICROSTEPS * GEAR_RATIO / core::f64::consts::TAU;
-const DISPLACEMENT_RAD: f64 = core::f64::consts::FRAC_PI_2;
+const DISPLACEMENT_RAD: f64 = core::f64::consts::FRAC_PI_8;
 const MAX_VELOCITY: f64 = 0.1;
 const MAX_ACCELERATION: f64 = 0.5;
-const EXECUTION_TIMEOUT_US: u64 = 20_000_000;
+const EXECUTION_TIMEOUT_US: u64 = 12_000_000;
 const PREPARATION_TIMEOUT_US: u32 = 5_000_000;
 const WATCHDOG_US: u32 = 100_000;
 const STABILIZATION_MS: u32 = 200;
 const CHECK_INTERVAL_MS: u32 = 10;
-const STORAGE_CAPACITY: usize = 6_408;
+const STORAGE_CAPACITY: usize = 4_096;
 const ENABLE_MASK: u32 = 1 << 6;
 const AUTHORIZE_MOVEMENT: u32 = 0x5343_4153;
 const ORIGIN: MotorSteps = MotorSteps {
@@ -46,7 +46,7 @@ const ORIGIN: MotorSteps = MotorSteps {
     second: 0,
 };
 const TARGET: MotorSteps = MotorSteps {
-    first: 3_200,
+    first: 0,
     second: 0,
 };
 
@@ -122,11 +122,12 @@ pub(crate) fn run(
     let points = [
         JointAngles::new(0.0, 0.0).unwrap(),
         JointAngles::new(DISPLACEMENT_RAD, 0.0).unwrap(),
+        JointAngles::new(0.0, 0.0).unwrap(),
     ];
     let velocity = JointVelocityLimits::new(MAX_VELOCITY, MAX_VELOCITY).unwrap();
     let acceleration = JointAccelerationLimits::new(MAX_ACCELERATION, MAX_ACCELERATION).unwrap();
     let profiles =
-        CoordinatedJointPathProfiles::new(&points, &[0.0; 2], &velocity, &acceleration).unwrap();
+        CoordinatedJointPathProfiles::new(&points, &[0.0; 3], &velocity, &acceleration).unwrap();
     let profiles = TimedCoordinatedJointPathProfiles::new(profiles).unwrap();
     let storage = cortex_m::singleton!(: [PioCommandWord; STORAGE_CAPACITY] =
         [PioCommandWord::END; STORAGE_CAPACITY])
@@ -139,7 +140,7 @@ pub(crate) fn run(
     let started = timer.get_counter().ticks();
     let staged_target = motion.stage_trajectory(
         profiles,
-        &mut [0; 2],
+        &mut [0; 4],
         &mut [PinOperationBatch::new(0); 64],
         storage,
     );

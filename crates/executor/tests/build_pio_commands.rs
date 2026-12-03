@@ -291,6 +291,76 @@ fn prepared_pio_round_trip_emits_the_expected_signed_displacements() -> Result<(
 }
 
 #[test]
+fn motor_bringup_round_trip_emits_800_steps_in_each_direction() -> Result<(), ExecutorError> {
+    const STEP1: u8 = 0b0001;
+    const DIR1: u8 = 0b0010;
+    const STEP2: u8 = 0b0100;
+    const DIR2: u8 = 0b1000;
+
+    let points = points([[0.0, 0.0], [core::f64::consts::FRAC_PI_8, 0.0], [0.0, 0.0]]);
+    let limits = (
+        JointVelocityLimits::new(0.1, 0.1)?,
+        JointAccelerationLimits::new(0.5, 0.5)?,
+    );
+    let profiles = timed_path(&points, &[0.0; 3], &limits);
+    let steps_per_radian = 200.0 * 16.0 * 4.0 / core::f64::consts::TAU;
+    let converter = JointToStepsConverter::new(steps_per_radian, steps_per_radian)?;
+    let mut storage = [PioCommandWord::END; 4_096];
+    let prepared = prepare_pio_trajectory(
+        profiles,
+        converter,
+        pico2_benchmark_config(),
+        &mut [0; 4],
+        &mut [PinOperationBatch::new(0); 64],
+        &mut storage,
+    )?;
+
+    let origin = MotorSteps {
+        first: 0,
+        second: 0,
+    };
+    assert_eq!(prepared.start_position(), origin);
+    assert_eq!(prepared.target_position(), origin);
+    let (end, frames) = prepared.commands().split_last().unwrap();
+    assert_eq!(*end, PioCommandWord::END);
+
+    let mut previous_levels = prepared.initial_levels();
+    let mut positive_first_steps = 0;
+    let mut negative_first_steps = 0;
+    let mut positive_second_steps = 0;
+    let mut negative_second_steps = 0;
+
+    for frame in frames {
+        let levels = frame.levels().expect("END debe ser la última palabra");
+        let rising = levels & !previous_levels;
+        if rising & STEP1 != 0 {
+            assert_eq!((levels ^ previous_levels) & DIR1, 0);
+            if levels & DIR1 != 0 {
+                assert_eq!(negative_first_steps, 0, "la ida debe preceder a la vuelta");
+                positive_first_steps += 1;
+            } else {
+                negative_first_steps += 1;
+            }
+        }
+        if rising & STEP2 != 0 {
+            if levels & DIR2 != 0 {
+                positive_second_steps += 1;
+            } else {
+                negative_second_steps += 1;
+            }
+        }
+        previous_levels = levels;
+    }
+
+    assert_eq!(positive_first_steps, 800);
+    assert_eq!(negative_first_steps, 800);
+    assert_eq!(positive_second_steps, 0);
+    assert_eq!(negative_second_steps, 0);
+    assert_eq!(previous_levels & (STEP1 | STEP2), 0);
+    Ok(())
+}
+
+#[test]
 fn optimized_sampling_preserves_pio_words_through_moving_junctions_and_reversals()
 -> Result<(), ExecutorError> {
     let points = points([[0.0, 0.0], [0.25, -0.125], [0.5, -0.25], [0.25, 0.125]]);

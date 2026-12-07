@@ -14,6 +14,7 @@ bench = false
 adafruit-feather-rp2350 = []
 dcp-accelerated = ["rp235x-hal/dcp-fast-f64"]
 driver-enable-bench = ["motion-controller-bench"]
+encoder-bringup = ["dep:as5048a", "defmt-rtt/disable-blocking-mode"]
 motor-bringup = ["dep:controller", "defmt-rtt/disable-blocking-mode"]
 motor-bringup-sequential = ["motor-bringup", "transition-hinted-noinline"]
 motion-controller-bench = ["dep:controller"]
@@ -27,6 +28,7 @@ wokwi-test = ["dep:scara-wokwi"]
 wokwi-pio-test = ["wokwi-test"]
 
 [dependencies]
+as5048a = { path = "../../crates/as5048a", optional = true }
 controller = { path = "../../crates/controller", optional = true }
 executor = { path = "../../crates/executor" }
 kinematics = { path = "../../crates/kinematics" }

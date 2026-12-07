@@ -2,6 +2,26 @@
 #![no_main]
 
 #[cfg(all(
+    feature = "encoder-bringup",
+    any(
+        feature = "motor-bringup",
+        feature = "motion-controller-bench",
+        feature = "planner-stages-bench",
+        feature = "transition-estimation-bench",
+        feature = "wokwi-test"
+    )
+))]
+compile_error!("encoder-bringup no se puede combinar con otros bancos de pruebas");
+
+#[cfg(all(feature = "encoder-bringup", feature = "adafruit-feather-rp2350"))]
+compile_error!("encoder-bringup requiere el mapa de pines de la Pico 2");
+
+#[cfg(feature = "encoder-bringup")]
+mod as5048a_spi_device;
+#[cfg(feature = "encoder-bringup")]
+mod encoder_bringup;
+
+#[cfg(all(
     feature = "motor-bringup",
     any(feature = "motion-controller-bench", feature = "wokwi-test")
 ))]
@@ -16,23 +36,29 @@ compile_error!("motor-bringup requiere el mapa de pines de la Pico 2");
     feature = "motor-bringup",
     feature = "wokwi-test"
 )))]
+#[cfg(not(feature = "encoder-bringup"))]
 mod benchmark;
 #[cfg(feature = "wokwi-pio-test")]
+#[cfg(not(feature = "encoder-bringup"))]
 mod cpu_executor;
 #[cfg(not(feature = "wokwi-pio-test"))]
+#[cfg(not(feature = "encoder-bringup"))]
 mod dma_command_buffer;
 #[cfg(not(feature = "wokwi-pio-test"))]
 #[allow(
     dead_code,
     reason = "la prueba de banco usa el ejecutor DMA por bloques"
 )]
+#[cfg(not(feature = "encoder-bringup"))]
 mod dma_executor;
 #[cfg(not(feature = "wokwi-pio-test"))]
+#[cfg(not(feature = "encoder-bringup"))]
 mod dma_pair;
 #[cfg(all(
     any(feature = "motion-controller-bench", feature = "motor-bringup"),
     not(feature = "wokwi-test")
 ))]
+#[cfg(not(feature = "encoder-bringup"))]
 mod driver_enable;
 #[cfg(all(
     feature = "motion-controller-bench",
@@ -43,18 +69,22 @@ mod driver_enable;
         feature = "wokwi-test"
     ))
 ))]
+#[cfg(not(feature = "encoder-bringup"))]
 mod motion_controller_bench;
 #[cfg(all(
     feature = "motor-bringup",
     not(any(feature = "motion-controller-bench", feature = "wokwi-test"))
 ))]
+#[cfg(not(feature = "encoder-bringup"))]
 mod motor_bringup;
 #[cfg(all(
     any(feature = "motion-controller-bench", feature = "motor-bringup"),
     not(any(feature = "watchdog-bench", feature = "wokwi-test"))
 ))]
+#[cfg(not(feature = "encoder-bringup"))]
 mod rp2350_motion_controller;
 #[cfg(not(feature = "wokwi-pio-test"))]
+#[cfg(not(feature = "encoder-bringup"))]
 mod streaming_dma_executor;
 #[cfg(all(
     feature = "transition-estimation-bench",
@@ -64,15 +94,19 @@ mod streaming_dma_executor;
         feature = "wokwi-test"
     ))
 ))]
+#[cfg(not(feature = "encoder-bringup"))]
 mod transition_estimation_benchmark;
 #[cfg(all(feature = "watchdog-bench", not(feature = "wokwi-test")))]
+#[cfg(not(feature = "encoder-bringup"))]
 mod watchdog_bench;
 #[cfg(all(
     any(feature = "watchdog-bench", feature = "motor-bringup"),
     not(feature = "wokwi-test")
 ))]
+#[cfg(not(feature = "encoder-bringup"))]
 mod watchdog_config;
 #[cfg(feature = "wokwi-test")]
+#[cfg(not(feature = "encoder-bringup"))]
 mod wokwi_test;
 
 #[cfg(not(any(
@@ -80,6 +114,7 @@ mod wokwi_test;
     feature = "motor-bringup",
     feature = "wokwi-test"
 )))]
+#[cfg(not(feature = "encoder-bringup"))]
 use benchmark::{
     SYNTHETIC_INITIAL_LEVELS, command_checksum, measure_execution, synthetic_step_commands,
 };
@@ -88,15 +123,18 @@ use benchmark::{
     feature = "motion-controller-bench",
     any(feature = "watchdog-bench", feature = "wokwi-test")
 ))]
+#[cfg(not(feature = "encoder-bringup"))]
 use controller as _;
 use defmt_rtt as _;
 #[cfg(not(feature = "wokwi-pio-test"))]
+#[cfg(not(feature = "encoder-bringup"))]
 use dma_command_buffer::DmaCommandBuffer;
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",
     feature = "wokwi-test"
 )))]
+#[cfg(not(feature = "encoder-bringup"))]
 use embedded_hal::delay::DelayNs;
 #[cfg(all(
     feature = "motion-controller-bench",
@@ -107,24 +145,28 @@ use embedded_hal::delay::DelayNs;
         feature = "wokwi-test"
     ))
 ))]
+#[cfg(not(feature = "encoder-bringup"))]
 use embedded_hal::digital::InputPin;
 #[cfg(not(any(
     feature = "motor-bringup",
     feature = "watchdog-bench",
     feature = "wokwi-test"
 )))]
+#[cfg(not(feature = "encoder-bringup"))]
 use embedded_hal::digital::OutputPin;
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",
     feature = "wokwi-test"
 )))]
+#[cfg(not(feature = "encoder-bringup"))]
 use executor::{PioCommandWord, PioExecutionConfig, prepare_pio_trajectory};
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",
     feature = "wokwi-test"
 )))]
+#[cfg(not(feature = "encoder-bringup"))]
 use kinematics::JointAngles;
 use panic_probe as _;
 #[cfg(not(any(
@@ -132,23 +174,31 @@ use panic_probe as _;
     feature = "motor-bringup",
     feature = "wokwi-test"
 )))]
+#[cfg(not(feature = "encoder-bringup"))]
 use planner::{
     CoordinatedJointPathProfiles, JointAccelerationLimits, JointToStepsConverter,
     JointVelocityLimits, PinOperationBatch, StepDirTiming, StepDirection, StepTimeBase,
     TimedCoordinatedJointPathProfiles,
 };
 #[cfg(not(feature = "wokwi-pio-test"))]
+#[cfg(not(feature = "encoder-bringup"))]
 use rp235x_hal::dma::DMAExt;
 #[cfg(not(feature = "wokwi-test"))]
+#[cfg(not(feature = "encoder-bringup"))]
 use rp235x_hal::gpio::PinState as GpioPinState;
-use rp235x_hal::{
-    self as hal, Clock, clocks::init_clocks_and_plls, entry, gpio::FunctionPio0, pac, pio::PIOExt,
-};
+use rp235x_hal::{self as hal, entry};
+#[cfg(not(feature = "encoder-bringup"))]
+use rp235x_hal::{Clock, clocks::init_clocks_and_plls, gpio::FunctionPio0, pac, pio::PIOExt};
 #[cfg(not(feature = "wokwi-pio-test"))]
+#[cfg(not(feature = "encoder-bringup"))]
 use streaming_dma_executor::StreamingDmaExecutor;
+#[cfg(feature = "encoder-bringup")]
+use {executor as _, pio_proc as _};
 
 const XOSC_HZ: u32 = 12_000_000;
+#[cfg(not(feature = "encoder-bringup"))]
 const PIO_HZ: u32 = 1_000_000;
+#[cfg(not(feature = "encoder-bringup"))]
 const BLOCK_CAPACITY: usize = 128;
 #[cfg(all(
     not(feature = "wokwi-test"),
@@ -159,12 +209,14 @@ const BLOCK_CAPACITY: usize = 128;
         feature = "watchdog-bench"
     )
 ))]
+#[cfg(not(feature = "encoder-bringup"))]
 const ENABLE_ACTIVE_LOW: bool = true;
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",
     feature = "wokwi-test"
 )))]
+#[cfg(not(feature = "encoder-bringup"))]
 const PULSE_COUNT: usize = 10_000;
 #[cfg(not(any(
     feature = "driver-enable-bench",
@@ -172,14 +224,17 @@ const PULSE_COUNT: usize = 10_000;
     feature = "watchdog-bench",
     feature = "wokwi-test"
 )))]
+#[cfg(not(feature = "encoder-bringup"))]
 const PREPARED_CAPACITY: usize = 8_192;
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",
     feature = "wokwi-test"
 )))]
+#[cfg(not(feature = "encoder-bringup"))]
 const BENCH_SEPARATION_MS: u32 = 1_000;
 #[cfg(feature = "wokwi-test")]
+#[cfg(not(feature = "encoder-bringup"))]
 const _: () = {
     assert!(PIO_HZ as u64 == scara_wokwi::PIO_HZ);
     assert!(BLOCK_CAPACITY == scara_wokwi::BLOCK_WORDS);
@@ -194,25 +249,38 @@ static IMAGE_DEF: hal::block::ImageDef = hal::block::ImageDef::secure_exe();
 static PICOTOOL_ENTRIES: [hal::binary_info::EntryAddr; 3] = [
     hal::binary_info::rp_cargo_bin_name!(),
     hal::binary_info::rp_cargo_version!(),
+    #[cfg(feature = "encoder-bringup")]
+    hal::binary_info::rp_program_description!(c"SCARA Pico 2 AS5048A encoder bring-up"),
+    #[cfg(not(feature = "encoder-bringup"))]
     #[cfg(all(feature = "adafruit-feather-rp2350", not(feature = "wokwi-test")))]
     hal::binary_info::rp_program_description!(
         c"SCARA STEP/DIR performance benchmark (Adafruit Feather RP2350, A0-A3)"
     ),
+    #[cfg(not(feature = "encoder-bringup"))]
     #[cfg(not(any(
         feature = "adafruit-feather-rp2350",
         feature = "motor-bringup",
         feature = "wokwi-test"
     )))]
     hal::binary_info::rp_program_description!(c"SCARA STEP/DIR performance benchmark"),
+    #[cfg(not(feature = "encoder-bringup"))]
     #[cfg(all(
         feature = "motor-bringup",
         not(any(feature = "adafruit-feather-rp2350", feature = "wokwi-test"))
     ))]
     hal::binary_info::rp_program_description!(c"SCARA Pico 2 motor bring-up"),
+    #[cfg(not(feature = "encoder-bringup"))]
     #[cfg(feature = "wokwi-test")]
     hal::binary_info::rp_program_description!(c"SCARA Pico 2 STEP/DIR capture scenarios"),
 ];
 
+#[cfg(feature = "encoder-bringup")]
+#[entry]
+fn main() -> ! {
+    encoder_bringup::run(XOSC_HZ)
+}
+
+#[cfg(not(feature = "encoder-bringup"))]
 #[entry]
 fn main() -> ! {
     let mut pac = pac::Peripherals::take().unwrap();
@@ -409,6 +477,7 @@ fn main() -> ! {
     }
 }
 
+#[cfg(not(feature = "encoder-bringup"))]
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",

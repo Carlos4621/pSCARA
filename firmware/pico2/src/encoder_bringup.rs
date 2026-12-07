@@ -1,17 +1,17 @@
 use core::fmt::Debug;
 
 use as5048a::{As5048a, DriverError, ProtocolError, registers::COUNTS_PER_REVOLUTION};
-use embedded_hal::{delay::DelayNs, spi::MODE_1};
+use embedded_hal::{delay::DelayNs, digital::InputPin, spi::MODE_1};
 use rp235x_hal::{
     self as hal, Clock, Spi,
     clocks::init_clocks_and_plls,
     fugit::RateExtU32,
-    gpio::{FunctionSpi, PinState},
+    gpio::{FunctionSio, FunctionSpi, Pin, PinId, PinState, PullType, SioOutput},
     pac,
     timer::{CopyableTimer0, Timer},
 };
 
-use crate::as5048a_spi_device::As5048aSpiDevice;
+use crate::as5048a_spi_device::{As5048aSpiDevice, ChipSelectPin, SharedSpiBus};
 
 const SAMPLE_PERIOD_MS: u32 = 50;
 const STARTUP_DELAY_MS: u32 = 100;
@@ -21,6 +21,12 @@ const SAMPLES_PER_REPORT: u64 = 1_000 / SAMPLE_PERIOD_MS as u64;
 const ENABLE_MASK: u32 = 1 << 6;
 const STEP_MASK: u32 = (1 << 2) | (1 << 4);
 const CS_MASK: u32 = (1 << 17) | (1 << 20);
+
+impl<I: PinId, P: PullType> ChipSelectPin for Pin<I, FunctionSio<SioOutput>, P> {
+    fn is_high(&mut self) -> Result<bool, Self::Error> {
+        self.as_input().is_high()
+    }
+}
 
 #[derive(Clone, Copy)]
 struct MinimumDelay(Timer<CopyableTimer0>);
@@ -59,6 +65,7 @@ impl From<u16> for Diagnostics {
 
 #[derive(Default, defmt::Format)]
 struct Counters {
+    encoder: u8,
     samples: u64,
     successful_reads: u64,
     parity_errors: u64,
@@ -94,11 +101,57 @@ impl Counters {
             DriverError::Protocol(ProtocolError::InvalidRegisterAddress) => {}
         }
         defmt::warn!(
-            "t={=u64} us {=str}: {:?}",
+            "ENC{=u8} t={=u64} us {=str}: {:?}",
+            self.encoder,
             timestamp,
             operation,
             defmt::Debug2Format(error)
         );
+    }
+
+    fn record_sample<E: Debug>(
+        &mut self,
+        timestamp: u64,
+        angle: Result<u16, DriverError<E>>,
+        diagnostics: Result<u16, DriverError<E>>,
+        magnitude: Result<u16, DriverError<E>>,
+    ) {
+        let angle = self.record_read(timestamp, "ANGLE", angle);
+        let diagnostics = self
+            .record_read(timestamp, "DIAGNOSTICS", diagnostics)
+            .map(Diagnostics::from);
+        let magnitude = self.record_read(timestamp, "MAGNITUDE", magnitude);
+        let diagnostic_allows_measurements = diagnostics.as_ref().is_some_and(|d| d.ocf && !d.cof);
+        let degrees = angle
+            .filter(|_| diagnostic_allows_measurements)
+            .map(|raw| f64::from(raw) * 360.0 / f64::from(COUNTS_PER_REVOLUTION));
+
+        if diagnostics
+            .as_ref()
+            .is_some_and(|d| !d.ocf || d.cof || d.comp_low || d.comp_high)
+        {
+            self.invalid_magnetic_diagnostics += 1;
+        }
+        defmt::info!(
+            "ENC{=u8} t={=u64} us raw={:?} angle_deg={:?} diag={:?} MAG_RAW={:?} diag_valida_angle_mag={=bool}",
+            self.encoder,
+            timestamp,
+            angle,
+            degrees,
+            diagnostics,
+            magnitude,
+            diagnostic_allows_measurements
+        );
+
+        self.samples += 1;
+        if self.samples.is_multiple_of(SAMPLES_PER_REPORT) {
+            defmt::info!(
+                "ENC{=u8} t={=u64} us counters={:?}",
+                self.encoder,
+                timestamp,
+                self
+            );
+        }
     }
 }
 
@@ -158,58 +211,69 @@ pub fn run(xosc_hz: u32) -> ! {
         baud_rate,
         MODE_1,
     );
-    let device = As5048aSpiDevice::new(spi, cs1, delay);
-    let mut encoder = As5048a::new(device, delay);
-    let mut counters = Counters::default();
+    let shared = SharedSpiBus::new(spi);
+    let mut encoder1 = As5048a::new(As5048aSpiDevice::new(&shared, cs1, delay), delay);
+    let mut encoder2 = As5048a::new(As5048aSpiDevice::new(&shared, cs2, delay), delay);
+    let mut counters1 = Counters {
+        encoder: 1,
+        ..Counters::default()
+    };
+    let mut counters2 = Counters {
+        encoder: 2,
+        ..Counters::default()
+    };
 
-    defmt::info!("Encoder bring-up");
+    defmt::info!("Encoder dual bring-up");
     defmt::info!("SPI0: {=u32} Hz, MODE_1, 16 bits", baud_rate.to_Hz());
     defmt::info!("MISO=GP16 MOSI=GP19 SCK=GP18");
-    defmt::info!("CSn1=GP17 CSn2=GP20 HIGH");
+    defmt::info!("CSn1=GP17 CSn2=GP20, reposo HIGH");
     defmt::info!("Drivers desactivados: GP6 HIGH, STEP1 y STEP2 LOW");
 
     delay.delay_ms(STARTUP_DELAY_MS);
-    let timestamp = timer.get_counter().ticks();
-    match encoder.clear_error() {
-        Ok(raw) => defmt::info!("t={=u64} us Error register: {=u16:#06x}", timestamp, raw),
-        Err(error) => counters.record_error(timestamp, "clear_error", &error),
+    for (timestamp, result, counters) in [
+        (
+            timer.get_counter().ticks(),
+            encoder1.clear_error(),
+            &mut counters1,
+        ),
+        (
+            timer.get_counter().ticks(),
+            encoder2.clear_error(),
+            &mut counters2,
+        ),
+    ] {
+        match result {
+            Ok(raw) => defmt::info!(
+                "ENC{=u8} t={=u64} us Error register: {=u16:#06x}",
+                counters.encoder,
+                timestamp,
+                raw
+            ),
+            Err(error) => counters.record_error(timestamp, "clear_error", &error),
+        }
     }
 
     loop {
+        if shared.is_faulted() {
+            defmt::error!("SPI0 bloqueado por un fallo al confirmar CSn en HIGH");
+            loop {
+                cortex_m::asm::wfi();
+            }
+        }
         check_idle_outputs();
-        let timestamp = timer.get_counter().ticks();
-        let angle = counters.record_read(timestamp, "ANGLE", encoder.read_angle());
-        let diagnostics = counters
-            .record_read(timestamp, "DIAGNOSTICS", encoder.read_diagnostics())
-            .map(Diagnostics::from);
-        let magnitude = counters.record_read(timestamp, "MAGNITUDE", encoder.read_magnitude());
-        let diagnostic_allows_measurements = diagnostics.as_ref().is_some_and(|d| d.ocf && !d.cof);
-        let degrees = angle
-            .filter(|_| diagnostic_allows_measurements)
-            .map(|raw| f64::from(raw) * 360.0 / f64::from(COUNTS_PER_REVOLUTION));
+        let timestamp1 = timer.get_counter().ticks();
+        let angle1 = encoder1.read_angle();
+        let timestamp2 = timer.get_counter().ticks();
+        let angle2 = encoder2.read_angle();
+        let diagnostics1 = encoder1.read_diagnostics();
+        let diagnostics2 = encoder2.read_diagnostics();
+        let magnitude1 = encoder1.read_magnitude();
+        let magnitude2 = encoder2.read_magnitude();
 
-        if diagnostics
-            .as_ref()
-            .is_some_and(|d| !d.ocf || d.cof || d.comp_low || d.comp_high)
-        {
-            counters.invalid_magnetic_diagnostics += 1;
-        }
-        defmt::info!(
-            "t={=u64} us raw={:?} angle_deg={:?} diag={:?} MAG_RAW={:?} diag_valida_angle_mag={=bool}",
-            timestamp,
-            angle,
-            degrees,
-            diagnostics,
-            magnitude,
-            diagnostic_allows_measurements
-        );
+        counters1.record_sample(timestamp1, angle1, diagnostics1, magnitude1);
+        counters2.record_sample(timestamp2, angle2, diagnostics2, magnitude2);
 
-        counters.samples += 1;
-        if counters.samples.is_multiple_of(SAMPLES_PER_REPORT) {
-            defmt::info!("t={=u64} us counters={:?}", timestamp, counters);
-        }
-
-        let elapsed = timer.get_counter().ticks().wrapping_sub(timestamp);
+        let elapsed = timer.get_counter().ticks().wrapping_sub(timestamp1);
         timer.delay_us(SAMPLE_PERIOD_US.saturating_sub(elapsed) as u32);
     }
 }

@@ -1,0 +1,15 @@
+[package]
+name = "pico2-spi-device-tests"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dev-dependencies]
+as5048a = { path = "../../../crates/as5048a" }
+embedded-hal = "1"
+
+[[test]]
+name = "shared_spi_device"
+path = "../src/as5048a_spi_device.rs"

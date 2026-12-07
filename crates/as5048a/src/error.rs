@@ -1,4 +1,4 @@
-//! Errores del protocolo y del transporte SPI.
+//! Errores del protocolo, del transporte SPI y del seguimiento angular.
 
 /// Error al construir un comando o validar una respuesta del AS5048A.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,4 +24,15 @@ impl<E> From<ProtocolError> for DriverError<E> {
     fn from(error: ProtocolError) -> Self {
         Self::Protocol(error)
     }
+}
+
+/// Error al establecer o actualizar la referencia angular.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AngleTrackingError {
+    /// La lectura excede el rango de 14 bits del encoder.
+    InvalidRawAngle,
+    /// Dos lecturas están separadas exactamente por media revolución.
+    AmbiguousDisplacement,
+    /// La nueva posición acumulada rebasa el rango de `i64`.
+    AccumulationOverflow,
 }

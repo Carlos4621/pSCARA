@@ -101,6 +101,16 @@ impl StreamingDmaExecutor {
         }
     }
 
+    /// Fija los niveles de reposo antes de armar el controlador o habilitar drivers.
+    #[cfg(feature = "motor-feedback-bringup")]
+    pub(crate) fn with_idle_outputs(mut self) -> Self {
+        let (mut sm, rx, tx) = PIOBuilder::from_installed_program(self.program).build(self.sm);
+        sm.set_pins(self.output_gpios.map(|pin| (pin, PinState::Low)));
+        sm.set_pindirs(self.output_gpios.map(|pin| (pin, PinDir::Output)));
+        (self.sm, self.program) = sm.uninit(rx, tx);
+        self
+    }
+
     #[allow(
         dead_code,
         reason = "se usa para validar la frecuencia física del controlador"
@@ -113,7 +123,11 @@ impl StreamingDmaExecutor {
     /// del generador sintético verificado o con una única palabra END.
     #[cfg_attr(
         all(
-            any(feature = "motion-controller-bench", feature = "motor-bringup"),
+            any(
+                feature = "motion-controller-bench",
+                feature = "motor-bringup",
+                feature = "motor-feedback-bringup"
+            ),
             not(feature = "wokwi-test")
         ),
         allow(dead_code, reason = "el controlador inicia la precarga con un margen")

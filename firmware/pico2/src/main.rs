@@ -16,8 +16,26 @@ compile_error!("encoder-bringup no se puede combinar con otros bancos de pruebas
 #[cfg(all(feature = "encoder-bringup", feature = "adafruit-feather-rp2350"))]
 compile_error!("encoder-bringup requiere el mapa de pines de la Pico 2");
 
-#[cfg(feature = "encoder-bringup")]
+#[cfg(any(feature = "encoder-bringup", feature = "motor-feedback-bringup"))]
 mod as5048a_spi_device;
+#[cfg(any(feature = "encoder-bringup", feature = "motor-feedback-bringup"))]
+mod encoder_monitor;
+#[cfg(feature = "motor-feedback-bringup")]
+mod motor_feedback_bringup;
+
+#[cfg(all(
+    feature = "motor-feedback-bringup",
+    any(
+        feature = "encoder-bringup",
+        feature = "motor-bringup",
+        feature = "motion-controller-bench",
+        feature = "planner-stages-bench",
+        feature = "transition-estimation-bench",
+        feature = "wokwi-test",
+        feature = "adafruit-feather-rp2350"
+    )
+))]
+compile_error!("motor-feedback-bringup requiere la Pico 2 y es un banco independiente");
 #[cfg(feature = "encoder-bringup")]
 mod encoder_bringup;
 
@@ -34,6 +52,7 @@ compile_error!("motor-bringup requiere el mapa de pines de la Pico 2");
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",
+    feature = "motor-feedback-bringup",
     feature = "wokwi-test"
 )))]
 #[cfg(not(feature = "encoder-bringup"))]
@@ -55,7 +74,11 @@ mod dma_executor;
 #[cfg(not(feature = "encoder-bringup"))]
 mod dma_pair;
 #[cfg(all(
-    any(feature = "motion-controller-bench", feature = "motor-bringup"),
+    any(
+        feature = "motion-controller-bench",
+        feature = "motor-bringup",
+        feature = "motor-feedback-bringup"
+    ),
     not(feature = "wokwi-test")
 ))]
 #[cfg(not(feature = "encoder-bringup"))]
@@ -65,6 +88,7 @@ mod driver_enable;
     not(any(
         feature = "driver-enable-bench",
         feature = "motor-bringup",
+        feature = "motor-feedback-bringup",
         feature = "watchdog-bench",
         feature = "wokwi-test"
     ))
@@ -78,7 +102,11 @@ mod motion_controller_bench;
 #[cfg(not(feature = "encoder-bringup"))]
 mod motor_bringup;
 #[cfg(all(
-    any(feature = "motion-controller-bench", feature = "motor-bringup"),
+    any(
+        feature = "motion-controller-bench",
+        feature = "motor-bringup",
+        feature = "motor-feedback-bringup"
+    ),
     not(any(feature = "watchdog-bench", feature = "wokwi-test"))
 ))]
 #[cfg(not(feature = "encoder-bringup"))]
@@ -100,7 +128,11 @@ mod transition_estimation_benchmark;
 #[cfg(not(feature = "encoder-bringup"))]
 mod watchdog_bench;
 #[cfg(all(
-    any(feature = "watchdog-bench", feature = "motor-bringup"),
+    any(
+        feature = "watchdog-bench",
+        feature = "motor-bringup",
+        feature = "motor-feedback-bringup"
+    ),
     not(feature = "wokwi-test")
 ))]
 #[cfg(not(feature = "encoder-bringup"))]
@@ -112,6 +144,7 @@ mod wokwi_test;
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",
+    feature = "motor-feedback-bringup",
     feature = "wokwi-test"
 )))]
 #[cfg(not(feature = "encoder-bringup"))]
@@ -132,6 +165,7 @@ use dma_command_buffer::DmaCommandBuffer;
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",
+    feature = "motor-feedback-bringup",
     feature = "wokwi-test"
 )))]
 #[cfg(not(feature = "encoder-bringup"))]
@@ -141,6 +175,7 @@ use embedded_hal::delay::DelayNs;
     not(any(
         feature = "driver-enable-bench",
         feature = "motor-bringup",
+        feature = "motor-feedback-bringup",
         feature = "watchdog-bench",
         feature = "wokwi-test"
     ))
@@ -149,6 +184,7 @@ use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::InputPin;
 #[cfg(not(any(
     feature = "motor-bringup",
+    feature = "motor-feedback-bringup",
     feature = "watchdog-bench",
     feature = "wokwi-test"
 )))]
@@ -157,6 +193,7 @@ use embedded_hal::digital::OutputPin;
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",
+    feature = "motor-feedback-bringup",
     feature = "wokwi-test"
 )))]
 #[cfg(not(feature = "encoder-bringup"))]
@@ -164,6 +201,7 @@ use executor::{PioCommandWord, PioExecutionConfig, prepare_pio_trajectory};
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",
+    feature = "motor-feedback-bringup",
     feature = "wokwi-test"
 )))]
 #[cfg(not(feature = "encoder-bringup"))]
@@ -172,6 +210,7 @@ use panic_probe as _;
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",
+    feature = "motor-feedback-bringup",
     feature = "wokwi-test"
 )))]
 #[cfg(not(feature = "encoder-bringup"))]
@@ -206,6 +245,7 @@ const BLOCK_CAPACITY: usize = 128;
         not(feature = "adafruit-feather-rp2350"),
         feature = "driver-enable-bench",
         feature = "motor-bringup",
+        feature = "motor-feedback-bringup",
         feature = "watchdog-bench"
     )
 ))]
@@ -214,6 +254,7 @@ const ENABLE_ACTIVE_LOW: bool = true;
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",
+    feature = "motor-feedback-bringup",
     feature = "wokwi-test"
 )))]
 #[cfg(not(feature = "encoder-bringup"))]
@@ -221,6 +262,7 @@ const PULSE_COUNT: usize = 10_000;
 #[cfg(not(any(
     feature = "driver-enable-bench",
     feature = "motor-bringup",
+    feature = "motor-feedback-bringup",
     feature = "watchdog-bench",
     feature = "wokwi-test"
 )))]
@@ -229,6 +271,7 @@ const PREPARED_CAPACITY: usize = 8_192;
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",
+    feature = "motor-feedback-bringup",
     feature = "wokwi-test"
 )))]
 #[cfg(not(feature = "encoder-bringup"))]
@@ -319,8 +362,11 @@ fn main() -> ! {
         )
     ))]
     let _enable_pin = {
-        let disabled = if cfg!(any(feature = "watchdog-bench", feature = "motor-bringup"))
-            || ENABLE_ACTIVE_LOW
+        let disabled = if cfg!(any(
+            feature = "watchdog-bench",
+            feature = "motor-bringup",
+            feature = "motor-feedback-bringup"
+        )) || ENABLE_ACTIVE_LOW
         {
             GpioPinState::High
         } else {
@@ -353,6 +399,7 @@ fn main() -> ! {
         (pins.gpio6, pins.gpio2, pins.gpio3, pins.gpio4, pins.gpio5);
     #[cfg(not(any(
         feature = "motor-bringup",
+        feature = "motor-feedback-bringup",
         feature = "watchdog-bench",
         feature = "wokwi-test"
     )))]
@@ -435,8 +482,41 @@ fn main() -> ! {
         _enable_pin,
         u64::from(system_clock_hz),
     );
+    #[cfg(feature = "motor-feedback-bringup")]
+    {
+        use embedded_hal::spi::MODE_1;
+        use hal::fugit::RateExtU32;
+        use hal::gpio::FunctionSpi;
+
+        let mut cs1 = pins
+            .gpio17
+            .into_push_pull_output_in_state(GpioPinState::High);
+        let mut cs2 = pins
+            .gpio20
+            .into_push_pull_output_in_state(GpioPinState::High);
+        cs1.set_input_enable(true);
+        cs2.set_input_enable(true);
+        let miso = pins.gpio16.into_function::<FunctionSpi>();
+        let sck = pins.gpio18.into_function::<FunctionSpi>();
+        let mosi = pins.gpio19.into_function::<FunctionSpi>();
+        let spi = hal::Spi::<_, _, _, 16>::new(pac.SPI0, (mosi, miso, sck)).init(
+            &mut pac.RESETS,
+            clocks.peripheral_clock.freq(),
+            1_u32.MHz(),
+            MODE_1,
+        );
+        motor_feedback_bringup::run(
+            (executor, pio, timer),
+            watchdog,
+            pac.PSM,
+            _enable_pin,
+            u64::from(system_clock_hz),
+            (spi, cs1, cs2),
+        );
+    }
     #[cfg(not(any(
         feature = "motor-bringup",
+        feature = "motor-feedback-bringup",
         feature = "watchdog-bench",
         feature = "wokwi-test"
     )))]
@@ -469,7 +549,11 @@ fn main() -> ! {
         led.set_high().unwrap();
     }
     #[cfg(any(
-        not(any(feature = "watchdog-bench", feature = "motor-bringup")),
+        not(any(
+            feature = "watchdog-bench",
+            feature = "motor-bringup",
+            feature = "motor-feedback-bringup"
+        )),
         feature = "wokwi-test"
     ))]
     loop {
@@ -481,6 +565,7 @@ fn main() -> ! {
 #[cfg(not(any(
     feature = "motion-controller-bench",
     feature = "motor-bringup",
+    feature = "motor-feedback-bringup",
     feature = "wokwi-test"
 )))]
 fn run_benchmark(

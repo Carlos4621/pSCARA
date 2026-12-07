@@ -286,7 +286,18 @@ impl<'a, P: OutputPin> Rp2350MotionController<'a, P> {
         Ok(())
     }
 
-    fn plan_trajectory(
+    #[cfg(feature = "motor-feedback-bringup")]
+    pub(crate) fn accept_prepared(
+        &mut self,
+        trajectory: PreparedPioTrajectory<'a>,
+    ) -> Result<(), MotionError> {
+        self.require_enabled()?;
+        self.controller.accept_prepared(&trajectory)?;
+        self.trajectory = Some(trajectory);
+        Ok(())
+    }
+
+    pub(crate) fn plan_trajectory(
         &self,
         profiles: TimedCoordinatedJointPathProfiles<'_>,
         boundaries: &mut [u64],

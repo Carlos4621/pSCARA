@@ -425,6 +425,74 @@ fn motor_bringup_coordinated_round_trip() -> Result<(), ExecutorError> {
 }
 
 #[test]
+fn motor_bringup_sequential_quarter_turns() -> Result<(), ExecutorError> {
+    let quarter_turn = core::f64::consts::FRAC_PI_2;
+    let points = points([
+        [0.0, 0.0],
+        [quarter_turn, 0.0],
+        [quarter_turn, quarter_turn],
+    ]);
+    let limits = (
+        JointVelocityLimits::new(0.1, 0.1)?,
+        JointAccelerationLimits::new(0.5, 0.5)?,
+    );
+    let steps_per_radian = 200.0 * 16.0 * 4.0 / core::f64::consts::TAU;
+    let mut storage = vec![PioCommandWord::END; 16_384];
+    let trajectory = prepare_pio_trajectory(
+        timed_path(&points, &[0.0; 3], &limits),
+        JointToStepsConverter::new(steps_per_radian, steps_per_radian)?,
+        pico2_benchmark_config(),
+        &mut [0; 4],
+        &mut [PinOperationBatch::new(0); 64],
+        &mut storage,
+    )?;
+    assert_eq!(
+        trajectory.start_position(),
+        MotorSteps {
+            first: 0,
+            second: 0
+        }
+    );
+    assert_eq!(
+        trajectory.target_position(),
+        MotorSteps {
+            first: 3_200,
+            second: 3_200
+        }
+    );
+    assert!((31.7..31.9).contains(&trajectory.duration_seconds()));
+
+    let (end, frames) = trajectory.commands().split_last().unwrap();
+    assert_eq!(*end, PioCommandWord::END);
+    let mut previous_levels = trajectory.initial_levels();
+    let mut first_steps = 0;
+    let mut second_steps = 0;
+    for frame in frames {
+        let levels = frame.levels().unwrap();
+        match levels & !previous_levels & 0b0101 {
+            0b0001 => {
+                assert_eq!(second_steps, 0);
+                assert_eq!(previous_levels & levels & 0b0010, 0b0010);
+                first_steps += 1;
+            }
+            0b0100 => {
+                assert_eq!(first_steps, 3_200);
+                assert_eq!((previous_levels | levels) & 0b0001, 0);
+                assert_eq!(previous_levels & levels & 0b1000, 0b1000);
+                second_steps += 1;
+            }
+            0 => {}
+            _ => panic!("Ambos motores recibieron un pulso al mismo tiempo"),
+        }
+        previous_levels = levels;
+    }
+
+    assert_eq!((first_steps, second_steps), (3_200, 3_200));
+    assert_eq!(previous_levels & 0b0101, 0);
+    Ok(())
+}
+
+#[test]
 fn optimized_sampling_preserves_pio_words_through_moving_junctions_and_reversals()
 -> Result<(), ExecutorError> {
     let points = points([[0.0, 0.0], [0.25, -0.125], [0.5, -0.25], [0.25, 0.125]]);

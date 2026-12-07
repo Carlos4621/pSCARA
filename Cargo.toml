@@ -4,6 +4,7 @@ resolver = "3"
 exclude = ["firmware/pico2"]
 
 members = [
+    "crates/as5048a",
     "crates/controller",
     "crates/executor",
     "crates/kinematics",

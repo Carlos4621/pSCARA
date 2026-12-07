@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "as5048a"
+version = "0.1.0"
+
+[[package]]
 name = "controller"
 version = "0.1.0"
 dependencies = [

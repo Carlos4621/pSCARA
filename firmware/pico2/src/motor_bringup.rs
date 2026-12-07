@@ -1,8 +1,11 @@
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::{
+    f64::consts::{FRAC_PI_2, FRAC_PI_8, TAU},
+    sync::atomic::{AtomicU32, Ordering},
+};
 
 use embedded_hal::{delay::DelayNs, digital::OutputPin};
 use executor::{PioCommandWord, PioExecutionConfig};
-use kinematics::JointAngles;
+use kinematics::{JointAngles, Scara};
 use planner::{
     CoordinatedJointPathProfiles, JointAccelerationLimits, JointToStepsConverter,
     JointVelocityLimits, MotorSteps, PinOperationBatch, StepDirTiming, StepDirection, StepTimeBase,
@@ -25,30 +28,47 @@ use crate::{
     watchdog_config::{start_watchdog, watchdog_registers},
 };
 
+const FIRST_ARM_LENGTH_MM: f64 = 100.0;
+const SECOND_ARM_LENGTH_MM: f64 = 100.0;
 const MOTOR_STEPS_PER_REVOLUTION: f64 = 200.0;
 const MICROSTEPS: f64 = 16.0;
 const GEAR_RATIO: f64 = 4.0;
-const STEPS_PER_RADIAN: f64 =
-    MOTOR_STEPS_PER_REVOLUTION * MICROSTEPS * GEAR_RATIO / core::f64::consts::TAU;
-const FIRST_DISPLACEMENT_RAD: f64 = core::f64::consts::FRAC_PI_8;
-const SECOND_DISPLACEMENT_RAD: f64 = -core::f64::consts::FRAC_PI_8 / 2.0;
+const STEPS_PER_RADIAN: f64 = MOTOR_STEPS_PER_REVOLUTION * MICROSTEPS * GEAR_RATIO / TAU;
+const SEQUENTIAL_QUARTER_TURNS: bool = cfg!(feature = "motor-bringup-sequential");
+const WAYPOINTS_RAD: [[f64; 2]; 3] = if SEQUENTIAL_QUARTER_TURNS {
+    [[0.0, 0.0], [FRAC_PI_2, 0.0], [FRAC_PI_2, FRAC_PI_2]]
+} else {
+    [[0.0, 0.0], [FRAC_PI_8, -FRAC_PI_8 / 2.0], [0.0, 0.0]]
+};
 const MAX_VELOCITY: f64 = 0.1;
 const MAX_ACCELERATION: f64 = 0.5;
-const EXECUTION_TIMEOUT_US: u64 = 12_000_000;
+const EXECUTION_TIMEOUT_US: u64 = if SEQUENTIAL_QUARTER_TURNS {
+    40_000_000
+} else {
+    12_000_000
+};
 const PREPARATION_TIMEOUT_US: u32 = 5_000_000;
 const WATCHDOG_US: u32 = 100_000;
 const STABILIZATION_MS: u32 = 200;
 const CHECK_INTERVAL_MS: u32 = 10;
-const STORAGE_CAPACITY: usize = 8_192;
+const STORAGE_CAPACITY: usize = if SEQUENTIAL_QUARTER_TURNS {
+    16_384
+} else {
+    8_192
+};
 const ENABLE_MASK: u32 = 1 << 6;
 const AUTHORIZE_MOVEMENT: u32 = 0x5343_4153;
 const ORIGIN: MotorSteps = MotorSteps {
     first: 0,
     second: 0,
 };
-const TARGET: MotorSteps = MotorSteps {
-    first: 0,
-    second: 0,
+const TARGET: MotorSteps = if SEQUENTIAL_QUARTER_TURNS {
+    MotorSteps {
+        first: 3_200,
+        second: 3_200,
+    }
+} else {
+    ORIGIN
 };
 
 const WAITING: u32 = 0x5343_4201;
@@ -120,11 +140,17 @@ pub(crate) fn run(
         Ok(motion) => motion,
         Err((_, error)) => panic!("no se pudo construir el controlador: {error:?}"),
     };
-    let points = [
-        JointAngles::new(0.0, 0.0).unwrap(),
-        JointAngles::new(FIRST_DISPLACEMENT_RAD, SECOND_DISPLACEMENT_RAD).unwrap(),
-        JointAngles::new(0.0, 0.0).unwrap(),
-    ];
+    let points = WAYPOINTS_RAD.map(|[first, second]| JointAngles::new(first, second).unwrap());
+    let scara = Scara::new(FIRST_ARM_LENGTH_MM, SECOND_ARM_LENGTH_MM).unwrap();
+    for (index, angles) in points.iter().copied().enumerate() {
+        let point = scara.forward(angles).unwrap();
+        defmt::info!(
+            "Punto nominal {} del extremo (mm): ({}, {})",
+            index,
+            point.x(),
+            point.y()
+        );
+    }
     let velocity = JointVelocityLimits::new(MAX_VELOCITY, MAX_VELOCITY).unwrap();
     let acceleration = JointAccelerationLimits::new(MAX_ACCELERATION, MAX_ACCELERATION).unwrap();
     let profiles =

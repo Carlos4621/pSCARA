@@ -1,7 +1,4 @@
-use core::{
-    f64::consts::TAU,
-    sync::atomic::{AtomicU32, Ordering},
-};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use as5048a::{AngleTrackingConfig, As5048a, registers::COUNTS_PER_REVOLUTION};
 use embedded_hal::{
@@ -30,6 +27,9 @@ use crate::{
     encoder_monitor::{
         Counters, EncoderMonitor, MinimumDelay, Reading, log_sample_errors, sample_pair,
     },
+    motor_feedback_scale::{
+        FULL_STEPS_PER_MOTOR_REVOLUTION, JointFeedbackScale, NOMINAL_MICROSTEPS_PER_FULL_STEP,
+    },
     rp2350_motion_controller::{DriverState, MotionError, Rp2350MotionController},
     streaming_dma_executor::StreamingDmaExecutor,
     watchdog_config::{start_watchdog, watchdog_registers},
@@ -45,9 +45,8 @@ const PREPARATION_WATCHDOG_US: u32 = 5_000_000;
 const WATCHDOG_US: u32 = 100_000;
 const WORDS_PER_LEG: usize = 4096;
 
-const MICROSTEPS_PER_MOTOR_TURN: f64 = 200.0 * 16.0;
-const COUNTS_PER_MICROSTEP: f64 = COUNTS_PER_REVOLUTION as f64 / MICROSTEPS_PER_MOTOR_TURN;
-const NOMINAL_STEPS_PER_JOINT_RADIAN: f64 = 4.0 * MICROSTEPS_PER_MOTOR_TURN / TAU;
+// Vueltas de motor por vuelta articular, en el orden GP2/ENC1 y GP4/ENC2.
+const MOTOR_TURNS_PER_JOINT_TURN: [f64; 2] = [4.0, 4.0];
 const ENABLE_MASK: u32 = 1 << 6;
 const STEP_MASK: u32 = (1 << 2) | (1 << 4);
 const CS_MASK: u32 = (1 << 17) | (1 << 20);
@@ -156,6 +155,7 @@ fn verify_pulses(trajectory: &PreparedPioTrajectory<'_>, expected: [i64; 2]) -> 
 
 fn prepare<'a>(
     motion: &Rp2350MotionController<'a, impl OutputPin>,
+    scales: [JointFeedbackScale; 2],
     storage: &'a mut [[PioCommandWord; WORDS_PER_LEG]; LEGS],
     watchdog: &mut Watchdog,
     timer: Timer<CopyableTimer0>,
@@ -171,8 +171,8 @@ fn prepare<'a>(
         let end = TARGETS[index + 1];
         let points = [start, end].map(|[first, second]| {
             JointAngles::new(
-                first as f64 / NOMINAL_STEPS_PER_JOINT_RADIAN,
-                second as f64 / NOMINAL_STEPS_PER_JOINT_RADIAN,
+                scales[0].joint_radians_for_microsteps(first as f64),
+                scales[1].joint_radians_for_microsteps(second as f64),
             )
             .unwrap()
         });
@@ -404,6 +404,7 @@ impl<S1: SpiDevice<u16>, S2: SpiDevice<u16>, F: Fn() -> bool> Feedback<S1, S2, F
 }
 
 fn measure(
+    scales: [JointFeedbackScale; 2],
     measured: [i64; 2],
     delta: [i64; 2],
     directions: &mut [Option<EncoderDirection>; 2],
@@ -412,7 +413,9 @@ fn measure(
 ) {
     for (axis, direction) in directions.iter_mut().enumerate() {
         let raw = measured[axis];
-        let expected = delta[axis] as f64 * COUNTS_PER_MICROSTEP;
+        let scale = scales[axis];
+        let microsteps = delta[axis] as f64;
+        let expected = scale.counts_for_microsteps(microsteps);
         let noise_span: i64 = noise
             .into_iter()
             .filter_map(|window| window.spans()[axis])
@@ -427,7 +430,7 @@ fn measure(
         let calibrated = direction.map(|dir| raw as f64 * dir.sign());
         let error = calibrated.map(|counts| expected - counts);
         defmt::info!(
-            "result leg={} ENC{} expected_counts={} measured_counts={} direction={:?} calibrated_counts={:?} error_counts={:?} error_microsteps={:?} error_motor_degrees={:?}",
+            "result leg={} ENC{} expected_counts={} measured_counts={} direction={:?} calibrated_counts={:?} error_counts={:?} error_microsteps={:?}",
             test,
             axis + 1,
             expected,
@@ -435,8 +438,16 @@ fn measure(
             *direction,
             calibrated,
             error,
-            error.map(|counts| counts / COUNTS_PER_MICROSTEP),
-            error.map(|counts| counts * 360.0 / f64::from(COUNTS_PER_REVOLUTION))
+            error.map(|counts| scale.microsteps_for_counts(counts))
+        );
+        defmt::info!(
+            "angles leg={} ENC{} commanded_motor_degrees={} expected_joint_degrees={} measured_joint_degrees={:?} error_joint_degrees={:?}",
+            test,
+            axis + 1,
+            scale.motor_degrees_for_microsteps(microsteps),
+            scale.joint_degrees_for_counts(expected),
+            calibrated.map(|counts| scale.joint_degrees_for_counts(counts)),
+            error.map(|counts| scale.joint_degrees_for_counts(counts))
         );
     }
 }
@@ -452,6 +463,7 @@ fn exercise<'a>(
     motion: &mut Rp2350MotionController<'a, impl OutputPin>,
     feedback: &mut Feedback<impl SpiDevice<u16>, impl SpiDevice<u16>, impl Fn() -> bool>,
     watchdog: &mut Watchdog,
+    scales: [JointFeedbackScale; 2],
     prepared: [Option<PreparedPioTrajectory<'a>>; LEGS],
     stats_start: &mut [Counters; 2],
 ) -> Result<(), FeedbackError> {
@@ -539,6 +551,7 @@ fn exercise<'a>(
             after.spans()
         );
         measure(
+            scales,
             [end[0] - baseline[0], end[1] - baseline[1]],
             delta,
             &mut directions,
@@ -595,9 +608,31 @@ pub(crate) fn run(
         first_positive_is_high: true,
         second_positive_is_high: true,
     };
+    let [Some(first_scale), Some(second_scale)] =
+        MOTOR_TURNS_PER_JOINT_TURN.map(JointFeedbackScale::new)
+    else {
+        defmt::error!("invalid mechanical transmission");
+        stop_disabled(timer, &mut watchdog);
+    };
+    let scales = [first_scale, second_scale];
+    defmt::info!(
+        "configuration motor_full_steps_per_rev={} driver_microsteps_per_full_step_nominal={} driver_microsteps_confirmed=false encoder_counts_per_joint_rev={}",
+        FULL_STEPS_PER_MOTOR_REVOLUTION,
+        NOMINAL_MICROSTEPS_PER_FULL_STEP,
+        COUNTS_PER_REVOLUTION
+    );
+    for (axis, scale) in scales.into_iter().enumerate() {
+        defmt::info!(
+            "configuration ENC{} motor_turns_per_joint_turn={} microsteps_per_joint_rev={} counts_per_microstep={}",
+            axis + 1,
+            MOTOR_TURNS_PER_JOINT_TURN[axis],
+            scale.microsteps_per_joint_revolution(),
+            scale.counts_per_microstep()
+        );
+    }
     let converter = JointToStepsConverter::new(
-        NOMINAL_STEPS_PER_JOINT_RADIAN,
-        NOMINAL_STEPS_PER_JOINT_RADIAN,
+        first_scale.microsteps_per_joint_radian(),
+        second_scale.microsteps_per_joint_radian(),
     )
     .unwrap();
     let mut motion = Rp2350MotionController::new(
@@ -651,7 +686,7 @@ pub(crate) fn run(
         defmt::info!("both encoders healthy, drivers disabled GP6=HIGH");
         watchdog.write_scratch(Scratch0, PREPARING);
         start_watchdog(&mut watchdog, &psm, PREPARATION_WATCHDOG_US);
-        let prepared = prepare(&motion, storage, &mut watchdog, timer);
+        let prepared = prepare(&motion, scales, storage, &mut watchdog, timer);
         start_watchdog(&mut watchdog, &psm, WATCHDOG_US);
         let prepared = prepared?;
         feedback.restart_acquisition();
@@ -681,6 +716,7 @@ pub(crate) fn run(
             &mut motion,
             &mut feedback,
             &mut watchdog,
+            scales,
             prepared,
             &mut stats_start,
         )

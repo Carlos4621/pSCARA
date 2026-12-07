@@ -22,6 +22,8 @@ mod as5048a_spi_device;
 mod encoder_monitor;
 #[cfg(feature = "motor-feedback-bringup")]
 mod motor_feedback_bringup;
+#[cfg(feature = "motor-feedback-bringup")]
+mod motor_feedback_scale;
 
 #[cfg(all(
     feature = "motor-feedback-bringup",

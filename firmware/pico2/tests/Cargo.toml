@@ -13,3 +13,7 @@ embedded-hal = "1"
 [[test]]
 name = "shared_spi_device"
 path = "../src/as5048a_spi_device.rs"
+
+[[test]]
+name = "motor_feedback_scale"
+path = "../src/motor_feedback_scale.rs"

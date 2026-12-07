@@ -8,6 +8,7 @@
 //! [`TimedAngleTracker`] comprueba la validez temporal de ese seguimiento.
 
 pub mod angle_tracker;
+pub mod diagnostics;
 pub mod driver;
 pub mod error;
 pub mod protocol;
@@ -15,6 +16,7 @@ pub mod registers;
 pub mod timed_angle_tracker;
 
 pub use angle_tracker::AngleTracker;
+pub use diagnostics::Diagnostics;
 pub use driver::As5048a;
 pub use error::{AngleTrackingError, DriverError, ProtocolError, TimedAngleTrackingError};
 pub use timed_angle_tracker::{AngleTrackingConfig, TimedAngleTracker, TrackingState};

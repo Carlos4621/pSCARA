@@ -9,6 +9,8 @@ pub enum ProtocolError {
     InvalidParity,
     /// El sensor reportó un error de comunicación mediante el bit EF.
     SensorErrorFlag,
+    /// El valor del registro de diagnóstico excede su campo de 14 bits.
+    InvalidDiagnosticValue,
 }
 
 /// Fallo de una operación del driver.

@@ -54,13 +54,23 @@ pub fn plan_joint_path_speeds(
     }
 
     for i in 0..points.len() - 1 {
-        let (length, _, acceleration) = segment_path_limits(points[i], points[i + 1], velocity_limits, acceleration_limits)?;
+        let (length, _, acceleration) = segment_path_limits(
+            points[i],
+            points[i + 1],
+            velocity_limits,
+            acceleration_limits,
+        )?;
 
         speeds[i + 1] = limit_reachable_speed(speeds[i], acceleration, length, speeds[i + 1])?;
     }
 
     for i in (0..points.len() - 1).rev() {
-        let (length, _, acceleration) = segment_path_limits(points[i], points[i + 1], velocity_limits, acceleration_limits)?;
+        let (length, _, acceleration) = segment_path_limits(
+            points[i],
+            points[i + 1],
+            velocity_limits,
+            acceleration_limits,
+        )?;
 
         speeds[i] = limit_reachable_speed(speeds[i + 1], acceleration, length, speeds[i])?;
     }

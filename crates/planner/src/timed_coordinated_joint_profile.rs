@@ -101,8 +101,9 @@ impl TimedCoordinatedJointProfile {
     }
 
     pub fn acceleration_at(&self, global_time: f64) -> Result<(f64, f64), PlannerError> {
-        self.profile.acceleration_at(self.get_local_time(global_time)?)
-    }  
+        self.profile
+            .acceleration_at(self.get_local_time(global_time)?)
+    }
 
     fn validate_local_time(&self, time: f64) -> Result<(), PlannerError> {
         if !(0.0..=self.profile.total_time()).contains(&time) {

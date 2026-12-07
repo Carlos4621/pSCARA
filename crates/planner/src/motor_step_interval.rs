@@ -8,12 +8,21 @@ pub struct MotorStepInterval {
 }
 
 impl MotorStepInterval {
-    pub fn new(start_tick: u64, end_tick: u64, origin: MotorSteps, target: MotorSteps) -> Result<Self, PlannerError> {
+    pub fn new(
+        start_tick: u64,
+        end_tick: u64,
+        origin: MotorSteps,
+        target: MotorSteps,
+    ) -> Result<Self, PlannerError> {
         if end_tick <= start_tick {
             return Err(PlannerError::EndBeforeStart);
         }
-        
-        Ok(Self { start_tick, end_tick, movement: MotorStepMove::new(origin, target) })
+
+        Ok(Self {
+            start_tick,
+            end_tick,
+            movement: MotorStepMove::new(origin, target),
+        })
     }
 
     pub fn start_tick(&self) -> u64 {

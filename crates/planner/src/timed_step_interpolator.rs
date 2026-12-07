@@ -50,7 +50,8 @@ impl Iterator for TimedStepInterpolator {
 
         self.emitted_events += 1;
 
-        let offset = (u128::from(self.emitted_events) * u128::from(self.duration_ticks)).div_ceil(u128::from(self.total_events));
+        let offset = (u128::from(self.emitted_events) * u128::from(self.duration_ticks))
+            .div_ceil(u128::from(self.total_events));
 
         let offset = u64::try_from(offset).expect("Invariante modificada");
 

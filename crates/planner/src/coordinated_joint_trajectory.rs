@@ -218,18 +218,17 @@ impl<'a> CoordinatedJointTrajectoryCursor<'a> {
         self.end_time
     }
 
-    pub fn sample_at(
-        &mut self,
-        global_time: f64,
-    ) -> Result<CoordinatedJointSample, PlannerError> {
-        utilities::validate_finite_positive(global_time)
-            .map_err(|_| PlannerError::InvalidTime)?;
+    pub fn sample_at(&mut self, global_time: f64) -> Result<CoordinatedJointSample, PlannerError> {
+        utilities::validate_finite_positive(global_time).map_err(|_| PlannerError::InvalidTime)?;
 
         if global_time > self.end_time {
             return Err(PlannerError::InvalidTime);
         }
 
-        if self.last_time.is_some_and(|last_time| global_time < last_time) {
+        if self
+            .last_time
+            .is_some_and(|last_time| global_time < last_time)
+        {
             return Err(PlannerError::TimeWentBackwards);
         }
 

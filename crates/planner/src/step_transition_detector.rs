@@ -33,7 +33,7 @@ impl StepTransitionDetector {
         if motion.first().pulses > 1 || motion.second().pulses > 1 {
             return Err(PlannerError::MultipleStepsOnTick);
         }
-        
+
         self.last_tick = tick;
         self.last_position = position;
 

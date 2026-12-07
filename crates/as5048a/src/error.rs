@@ -36,3 +36,18 @@ pub enum AngleTrackingError {
     /// La nueva posición acumulada rebasa el rango de `i64`.
     AccumulationOverflow,
 }
+
+/// Error de configuración, muestreo o referencia del seguimiento temporal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimedAngleTrackingError {
+    /// El intervalo máximo o los parámetros para calcularlo son inválidos.
+    InvalidConfiguration,
+    /// La marca retrocede respecto de la última muestra válida o la duplica al actualizar.
+    NonMonotonicTimestamp,
+    /// Se superó el intervalo máximo desde la última muestra válida.
+    SampleIntervalExceeded,
+    /// Se perdió la referencia multivuelta y hace falta un restablecimiento explícito.
+    TrackingLost,
+    /// Falló la validación o la acumulación de la lectura angular.
+    Angle(AngleTrackingError),
+}
